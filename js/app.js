@@ -1,0 +1,1641 @@
+import * as DB from './db.js';
+import { t, setLang, getLang, isRTL } from './i18n.js';
+import { seedIfEmpty, seedBuses } from './seed.js';
+
+const appEl = document.getElementById('app');
+const modalRoot = document.getElementById('modal-root');
+
+const state = {
+  view: 'dashboard', id: null, busId: null,
+  q: '', fCat: '', fStation: '', status: 'all', showDeleted: false, limit: 40,
+  collapsed: new Set()
+};
+let ITEMS = new Map();
+let CATS = [];
+let MODELS = new Map();
+const BOM = new Map();
+let SEEDED = false;
+let deferredInstall = null;
+const urlCache = new Map();
+let formState = null;
+
+/* ---------- helpers ---------- */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+
+function normalize(s) {
+  return String(s == null ? '' : s).toLowerCase()
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/[^\w\u0600-\u06FF\s.-]/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+function searchKey(it) {
+  return normalize([it.code, it.name, it.altName, it.description, it.partNo, it.modelNo,
+    it.manufacturer, it.brand, it.supplier, it.category, it.subcategory, it.station,
+    it.department, it.machine, it.storageLocation].join(' '));
+}
+function fmtDate(iso) {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleDateString(getLang() === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  } catch (e) { return iso.slice(0, 10); }
+}
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.body.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 220); }, 1900);
+}
+function photoUrl(pid) {
+  if (urlCache.has(pid)) return Promise.resolve(urlCache.get(pid));
+  return DB.getRec('photos', pid).then((p) => {
+    if (!p || !p.blob) return null;
+    const u = URL.createObjectURL(p.blob);
+    urlCache.set(pid, u);
+    return u;
+  }).catch(() => null);
+}
+function hydratePhotos(root = document) {
+  $$('[data-photo]', root).forEach(async (el) => {
+    const u = await photoUrl(el.getAttribute('data-photo'));
+    if (!u) return;
+    const img = document.createElement('img');
+    img.src = u;
+    img.alt = '';
+    el.innerHTML = '';
+    el.appendChild(img);
+  });
+}
+
+/* ---------- data ---------- */
+async function reload() {
+  const [items, cats] = await Promise.all([DB.getAll('items'), DB.getAll('categories')]);
+  ITEMS = new Map(items.map((i) => [i.id, i]));
+  CATS = cats.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  const models = await DB.getAll('models');
+  MODELS = new Map(models.map((m) => [m.id, m]));
+  SEEDED = !!(await DB.getMeta('seeded', 0));
+}
+const alive = () => Array.from(ITEMS.values()).filter((i) => !i.deleted);
+function catOptions() {
+  const used = new Set(alive().map((i) => i.category).filter(Boolean));
+  CATS.forEach((c) => used.add(c.name));
+  return Array.from(used).sort((a, b) => a.localeCompare(b, 'ar'));
+}
+function stationOptions() {
+  return Array.from(new Set(alive().map((i) => i.station).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ar'));
+}
+
+/* ---------- shell ---------- */
+const ICONS = {
+  dash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg>',
+  items: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>',
+  add: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  cats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 17z"/></svg>',
+  backup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>',
+  bus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="13" rx="2.2"/><path d="M3.5 10.5h17M8 3.5v7M16 3.5v7M7 20.5v-4M17 20.5v-4"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/></svg>',
+  chevDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+  photo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m5 17 4.5-4.5 3 3L16 12l3 3"/></svg>'
+};
+
+function renderShell() {
+  document.documentElement.lang = getLang();
+  document.documentElement.dir = isRTL() ? 'rtl' : 'ltr';
+  appEl.innerHTML = `
+    <header class="appbar" id="appbar"></header>
+    <main class="view" id="view"></main>
+    <nav class="tabbar" id="tabbar"></nav>`;
+}
+
+function renderAppbar() {
+  const bar = $('#appbar');
+  if (!bar) return;
+  const tabOf = { dashboard: 'dashboard', items: 'items', item: 'items', edit: 'items', new: 'add', categories: 'categories', settings: 'backup', buses: 'buses', bus: 'buses', import: 'backup' }[state.view] || 'dashboard';
+  let title = t('app.title');
+  let sub = t('app.sub');
+  let back = '';
+  let action = '';
+  if (state.view === 'dashboard') { title = t('app.title'); sub = t('app.sub'); }
+  else if (state.view === 'items') { title = t('items.title'); sub = t('items.count', { n: alive().length }); }
+  else if (state.view === 'item') { const it = ITEMS.get(state.id); title = it ? it.name : t('items.title'); sub = it ? it.code : ''; back = '<button class="back-btn" data-act="back" aria-label="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'new') { title = t('form.new'); sub = t('app.sub'); back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'edit') { title = t('form.edit'); sub = (ITEMS.get(state.id) || {}).code || ''; back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'categories') { title = t('cat.title'); sub = t('items.count', { n: catOptions().length }); }
+  else if (state.view === 'settings') { title = t('set.title'); sub = t('app.sub'); }
+  else if (state.view === 'buses') { title = t('buses.title'); sub = t('buses.count', { n: MODELS.size }); }
+  else if (state.view === 'import') { title = t('x.title'); sub = importState ? importState.fileName : t('x.sub'); back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'bus') { const m = MODELS.get(state.busId); title = m ? m.name : t('buses.title'); sub = m ? m.code : ''; back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
+  action = `<button class="icon-btn" data-act="lang">${getLang() === 'ar' ? 'EN' : 'ع'}</button>`;
+  bar.innerHTML = `<div class="appbar-row">${back}<div style="flex:1;min-width:0"><div class="appbar-title">${esc(title)}</div><div class="appbar-sub">${esc(sub)}</div></div>${action}</div>`;
+
+  const isForm = state.view === 'new' || state.view === 'edit';
+  $('#tabbar').style.display = isForm ? 'none' : 'flex';
+  $('#tabbar').innerHTML = [
+    ['dashboard', 'dash', t('nav.dashboard')],
+    ['items', 'items', t('nav.items')],
+    ['new', 'add', t('nav.add')],
+    ['buses', 'bus', t('nav.buses')],
+    ['categories', 'cats', t('nav.categories')],
+    ['settings', 'backup', t('nav.backup')]
+  ].map(([key, icon, label]) => {
+    const on = tabOf === key ? ' on' : '';
+    const add = key === 'new' ? ' add' : '';
+    const inner = key === 'new' ? `<span class="tab-ico">${ICONS[icon]}</span>` : ICONS[icon];
+    return `<button class="tab${on}${add}" data-act="go" data-to="${key}">${inner}<span>${esc(label)}</span></button>`;
+  }).join('');
+}
+
+/* ---------- views ---------- */
+function render() {
+  renderAppbar();
+  const v = $('#view');
+  v.className = 'view' + (state.view === 'new' || state.view === 'edit' ? ' form' : '');
+  if (state.view === 'dashboard') v.innerHTML = viewDashboard();
+  else if (state.view === 'items') v.innerHTML = viewItems();
+  else if (state.view === 'item') v.innerHTML = viewItem(state.id);
+  else if (state.view === 'new' || state.view === 'edit') v.innerHTML = viewForm();
+  else if (state.view === 'categories') v.innerHTML = viewCategories();
+  else if (state.view === 'settings') v.innerHTML = viewSettings();
+  else if (state.view === 'buses') v.innerHTML = viewBuses();
+  else if (state.view === 'bus') v.innerHTML = viewBus(state.busId);
+  else if (state.view === 'import') v.innerHTML = viewImport();
+  hydratePhotos(v);
+  if (state.view === 'items') { const s = $('#searchInput'); if (s && state.q) { s.value = state.q; } }
+}
+
+function statCard(k, v, cls = '') {
+  return `<div class="stat ${cls}"><div class="stat-k">${esc(k)}</div><div class="stat-v">${v}</div></div>`;
+}
+function rowItem(it) {
+  const first = it.photoIds && it.photoIds[0];
+  const thumb = first
+    ? `<div class="thumb" data-photo="${esc(first)}"></div>`
+    : `<div class="thumb">${esc((it.name || '?').trim().slice(0, 2))}</div>`;
+  const meta = [it.code, it.station || it.category].filter(Boolean).join(' · ');
+  const badge = it.deleted ? `<span class="tag off">${esc(t('items.deletedTag'))}</span>` : (it.status === 'inactive' ? `<span class="tag warn">${esc(t('items.inactive'))}</span>` : '');
+  return `<div class="row" data-act="open" data-id="${esc(it.id)}">
+    ${thumb}
+    <div class="row-main"><div class="row-t">${esc(it.name)}</div><div class="row-s mono">${esc(meta)}</div></div>
+    <div class="row-end">${badge}${ICONS.chev}</div>
+  </div>`;
+}
+
+function viewDashboard() {
+  const items = alive();
+  const total = items.length;
+  const cats = catOptions().length;
+  const subcats = new Set(items.filter((i) => i.subcategory).map((i) => i.category + '|' + i.subcategory)).size;
+  const withPhotos = items.filter((i) => (i.photoIds || []).length).length;
+  const missing = items.filter((i) => !i.specs && !i.material && !i.dimensions && !i.weight).length;
+  const active = items.filter((i) => i.status === 'active').length;
+  const byNew = [...items].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 5);
+  const byUpd = [...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')).slice(0, 5);
+  if (!total) {
+    return `<div class="empty"><div class="big">${esc(t('dash.empty'))}</div><div class="sub">${esc(t('dash.emptySub'))}</div>
+      <div style="margin-top:16px"><button class="btn" data-act="go" data-to="new" style="max-width:220px;margin:0 auto">${ICONS.add}<span>${esc(t('dash.addFirst'))}</span></button></div></div>`;
+  }
+  return `
+    <div class="grid2">
+      <div class="stat hero"><div class="stat-k">${esc(t('dash.total'))}</div><div class="stat-v">${total}</div><div class="stat-foot">${esc(t('dash.active'))}: ${active}</div></div>
+      ${statCard(t('dash.cats'), cats)}
+      ${statCard(t('dash.subcats'), subcats)}
+      ${statCard(t('dash.photos'), withPhotos)}
+      ${statCard(t('dash.missing'), missing, missing ? 'warn' : '')}
+      ${statCard(t('dash.buses'), MODELS.size)}
+    </div>
+    ${SEEDED ? `<div class="notice info" style="margin-top:14px">${esc(t('dash.seedNote'))}</div>` : ''}
+    <div class="sec-title"><span>${esc(t('dash.recentAdd'))}</span><button class="link" data-act="go" data-to="items">${esc(t('common.all'))}</button></div>
+    <div class="list">${byNew.map(rowItem).join('')}</div>
+    <div class="sec-title"><span>${esc(t('dash.recentUpd'))}</span></div>
+    <div class="list">${byUpd.map(rowItem).join('')}</div>`;
+}
+
+function filteredItems() {
+  let list = Array.from(ITEMS.values());
+  list = state.showDeleted ? list.filter((i) => i.deleted) : list.filter((i) => !i.deleted);
+  if (state.status !== 'all') list = list.filter((i) => i.status === state.status);
+  if (state.fCat) list = list.filter((i) => i.category === state.fCat);
+  if (state.fStation) list = list.filter((i) => i.station === state.fStation);
+  const q = normalize(state.q);
+  if (q) {
+    const toks = q.split(' ').filter(Boolean);
+    list = list.filter((i) => { const k = searchKey(i); return toks.every((tk) => k.includes(tk)); });
+  }
+  return list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+}
+
+function listHTML() {
+  const list = filteredItems();
+  const shown = list.slice(0, state.limit);
+  if (!list.length) {
+    return `<div class="empty"><div class="big">${esc(t('items.empty'))}</div><div class="sub">${esc(t('items.emptySub'))}</div></div>`;
+  }
+  return `<div class="list">${shown.map(rowItem).join('')}</div>
+    <div style="text-align:center;margin-top:12px;color:var(--ink-3);font-size:12.5px">${shown.length} ${esc(t('common.of'))} ${list.length}</div>
+    ${list.length > shown.length ? `<div style="display:flex;margin-top:10px"><button class="btn ghost" data-act="more">${esc(t('items.more'))}</button></div>` : ''}`;
+}
+
+function viewItems() {
+  const cats = catOptions();
+  const stations = stationOptions();
+  return `
+  <div class="searchbar">
+    <div class="search">${ICONS.search}<input id="searchInput" type="search" inputmode="search" autocomplete="off" placeholder="${esc(t('items.search'))}" value="${esc(state.q)}" data-act="search"><button class="clear" data-act="clearSearch" aria-label="clear">×</button></div>
+  </div>
+  <div class="chips">
+    <button class="chip ${state.status === 'all' && !state.showDeleted ? 'on' : ''}" data-act="status" data-v="all">${esc(t('common.all'))}</button>
+    <button class="chip ${state.status === 'active' && !state.showDeleted ? 'on' : ''}" data-act="status" data-v="active">${esc(t('items.active'))}</button>
+    <button class="chip ${state.status === 'inactive' && !state.showDeleted ? 'on' : ''}" data-act="status" data-v="inactive">${esc(t('items.inactive'))}</button>
+    <button class="chip ${state.showDeleted ? 'on' : ''}" data-act="status" data-v="deleted">${esc(t('items.showDeleted'))}</button>
+  </div>
+  <div class="grid2" style="margin-bottom:10px">
+    <select class="chip" style="width:100%;padding:10px 12px;font-size:13px" data-act="fcat">
+      <option value="">${esc(t('items.fCat'))}</option>
+      ${cats.map((c) => `<option value="${esc(c)}" ${state.fCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+    </select>
+    <select class="chip" style="width:100%;padding:10px 12px;font-size:13px" data-act="fstation">
+      <option value="">${esc(t('items.fStation'))}</option>
+      ${stations.map((s) => `<option value="${esc(s)}" ${state.fStation === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+    </select>
+  </div>
+  <div id="listArea">${listHTML()}</div>`;
+}
+
+function kv(k, v) {
+  if (!v) return '';
+  return `<div class="kv"><div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div></div>`;
+}
+function viewItem(id) {
+  const it = ITEMS.get(id);
+  if (!it) return `<div class="empty"><div class="big">${esc(t('items.empty'))}</div></div>`;
+  const hero = (it.photoIds || [])[0];
+  const heroHTML = hero ? `<div class="detail-hero" data-photo="${esc(hero)}"></div>` : `<div class="detail-hero">${esc(it.name.slice(0, 2))}</div>`;
+  const photos = (it.photoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delphoto" data-id="${esc(p)}" data-item="${esc(it.id)}">×</button></figure>`).join('');
+  const inst = (it.installPhotoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delphoto" data-id="${esc(p)}" data-item="${esc(it.id)}">×</button></figure>`).join('');
+  return `
+  ${it.deleted ? `<div class="notice">${esc(t('detail.deletedNotice'))}</div>` : ''}
+  <div class="detail-head">
+    ${heroHTML}
+    <div class="detail-head-body">
+      <h2 class="detail-name">${esc(it.name)}</h2>
+      <div class="detail-code mono">${esc(it.code)}${it.altName ? ' · ' + esc(it.altName) : ''}</div>
+      <div class="detail-tags">
+        <span class="tag ${it.deleted ? 'off' : (it.status === 'active' ? 'ok' : 'warn')}">${esc(it.deleted ? t('items.deletedTag') : (it.status === 'active' ? t('items.active') : t('items.inactive')))}</span>
+        ${it.category ? `<span class="tag">${esc(it.category)}${it.subcategory ? ' › ' + esc(it.subcategory) : ''}</span>` : ''}
+        ${it.station ? `<span class="tag st">${esc(it.station)}</span>` : ''}
+      </div>
+    </div>
+  </div>
+  <div class="sec-title"><span>${esc(t('detail.basic'))}</span></div>
+  <div class="card pad">
+    ${kv(t('f.description'), it.description)}
+    ${kv(t('f.type'), it.type)}
+    ${kv(t('f.uom'), it.uom)}
+    ${kv(t('f.created'), fmtDate(it.createdAt))}
+    ${kv(t('f.updated'), fmtDate(it.updatedAt))}
+  </div>
+  <div class="sec-title"><span>${esc(t('detail.tech'))}</span></div>
+  <div class="card pad">
+    ${kv(t('f.specs'), it.specs)}
+    ${kv(t('f.material'), it.material)}
+    ${kv(t('f.dimensions'), it.dimensions)}
+    ${kv(t('f.weight'), it.weight)}
+    ${kv(t('f.modelNo'), it.modelNo)}
+    ${kv(t('f.partNo'), it.partNo)}
+    ${kv(t('f.manufacturer'), it.manufacturer)}
+    ${kv(t('f.brand'), it.brand)}
+    ${kv(t('f.supplier'), it.supplier)}
+    ${kv(t('f.countryOfOrigin'), it.countryOfOrigin)}
+  </div>
+  <div class="sec-title"><span>${esc(t('detail.factory'))}</span></div>
+  <div class="card pad">
+    ${kv(t('f.department'), it.department)}
+    ${kv(t('f.machine'), it.machine)}
+    ${kv(t('f.station'), it.station)}
+    ${kv(t('f.storageLocation'), it.storageLocation)}
+    ${kv(t('f.remarks'), it.remarks)}
+  </div>
+  ${it.attrs && Object.keys(it.attrs).length ? `<div class="sec-title"><span>${esc(t('x.attrs'))}</span></div>
+  <div class="card pad">${Object.entries(it.attrs).map(([k, v]) => kv(k, String(v))).join('')}</div>` : ''}
+  <div class="sec-title"><span>${esc(t('detail.photos'))}</span></div>
+  <div class="photo-grid">${photos || `<div class="photo-grid-empty" style="grid-column:span 3;color:var(--ink-3);font-size:13px">${esc(t('detail.noPhotos'))}</div>`}</div>
+  <div class="sec-title"><span>${esc(t('detail.install'))}</span></div>
+  <div class="photo-grid">${inst || `<div style="grid-column:span 3;color:var(--ink-3);font-size:13px">${esc(t('detail.noPhotos'))}</div>`}</div>
+  <div class="sec-title"><span>${esc(t('item.usedIn'))}</span></div>
+  <div id="usedIn" class="list" style="padding:12px"><div style="color:var(--ink-3);font-size:13px">…</div></div>
+  <div class="sep"></div>
+  <div style="display:flex;gap:10px">
+    <button class="btn" data-act="go" data-to="edit/${esc(it.id)}">${esc(t('common.edit'))}</button>
+    ${it.deleted
+      ? `<button class="btn ghost" data-act="restore" data-id="${esc(it.id)}">${esc(t('common.restore'))}</button>`
+      : `<button class="btn danger" data-act="delete" data-id="${esc(it.id)}">${esc(t('common.delete'))}</button>`}
+  </div>`;
+}
+
+/* ---------- form ---------- */
+const F = (labelKey, name, opts = {}) => `
+  <div class="field" data-f="${name}">
+    <label for="f_${name}">${esc(t(labelKey))}${opts.required ? ' <span style="color:var(--danger)">*</span>' : ''}${opts.en ? ` <span class="en">${esc(opts.en)}</span>` : ''}</label>
+    ${opts.textarea
+      ? `<textarea id="f_${name}" name="${name}" placeholder="${esc(opts.ph || '')}">${esc(opts.value || '')}</textarea>`
+      : `<input id="f_${name}" name="${name}" value="${esc(opts.value || '')}" placeholder="${esc(opts.ph || '')}" ${opts.type ? `type="${opts.type}"` : ''} ${opts.inputmode ? `inputmode="${opts.inputmode}"` : ''} ${opts.list ? `list="${opts.list}"` : ''} autocomplete="off">`}
+    <div class="err">${esc(opts.err || '')}</div>
+    ${opts.hint ? `<div class="hint">${esc(opts.hint)}</div>` : ''}
+  </div>`;
+
+function blankItem() {
+  return {
+    id: uid(), code: '', name: '', altName: '', description: '', category: '', subcategory: '',
+    type: '', uom: '', status: 'active', specs: '', material: '', dimensions: '', weight: '',
+    modelNo: '', partNo: '', manufacturer: '', brand: '', supplier: '', countryOfOrigin: '',
+    department: '', machine: '', station: '', storageLocation: '', remarks: '',
+    photoIds: [], installPhotoIds: [], createdAt: '', updatedAt: '', deleted: 0
+  };
+}
+
+function viewForm() {
+  const isNew = state.view === 'new';
+  let it;
+  const reusable = formState && formState.mode === state.view && (isNew || formState.id === state.id);
+  if (reusable) {
+    it = formState.item;
+  } else {
+    it = isNew ? blankItem() : Object.assign({}, ITEMS.get(state.id) || blankItem());
+    formState = { id: it.id, mode: state.view, item: it, newPhotos: [], removed: [] };
+  }
+  const fs = formState;
+  const cats = catOptions();
+  const stations = stationOptions();
+  const kept = (it.photoIds || []).filter((p) => !fs.removed.includes(p));
+  const keptInst = (it.installPhotoIds || []).filter((p) => !fs.removed.includes(p));
+  const pending = fs.newPhotos.map((p) => ({ id: p.tmpId, url: p.url, kind: p.kind }));
+  const photoTiles = (ids, kind) => ids.map((pid) => `<figure><div data-photo="${esc(pid)}" style="width:100%;height:100%"></div><button class="del" data-act="rmphoto" data-id="${esc(pid)}">×</button></figure>`).join('')
+    + pending.filter((p) => p.kind === kind).map((p) => `<figure><img src="${p.url}" alt=""><button class="del" data-act="rmpending" data-id="${esc(p.id)}">×</button></figure>`).join('');
+  return `
+  <form id="itemForm" autocomplete="off">
+    <details class="form-sec" open>
+      <summary><span>${esc(t('detail.basic'))}</span></summary>
+      <div class="form-body">
+        ${F('f.code', 'code', { required: true, value: it.code, ph: 'RM-0001', hint: t('f.codeHint'), err: t('form.errCode') })}
+        ${F('f.name', 'name', { required: true, value: it.name, err: t('form.errName') })}
+        ${F('f.altName', 'altName', { value: it.altName })}
+        ${F('f.description', 'description', { value: it.description, textarea: true })}
+        <div class="field-row">
+          <div class="field" data-f="category"><label>${esc(t('f.category'))}</label>
+            <input id="f_category" name="category" value="${esc(it.category)}" list="catList" autocomplete="off">
+            <datalist id="catList">${cats.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+          </div>
+          <div class="field" data-f="subcategory"><label>${esc(t('f.subcategory'))}</label>
+            <input id="f_subcategory" name="subcategory" value="${esc(it.subcategory)}" autocomplete="off"></div>
+        </div>
+        <div class="field-row">
+          ${F('f.type', 'type', { value: it.type })}
+          ${F('f.uom', 'uom', { value: it.uom, ph: 'قطعة / متر / كجم' })}
+        </div>
+        <div class="field"><label>${esc(t('f.status'))}</label>
+          <select id="f_status" name="status">
+            <option value="active" ${it.status === 'active' ? 'selected' : ''}>${esc(t('items.active'))}</option>
+            <option value="inactive" ${it.status === 'inactive' ? 'selected' : ''}>${esc(t('items.inactive'))}</option>
+          </select>
+        </div>
+      </div>
+    </details>
+    <details class="form-sec">
+      <summary><span>${esc(t('detail.tech'))}</span></summary>
+      <div class="form-body">
+        ${F('f.specs', 'specs', { value: it.specs, textarea: true })}
+        <div class="field-row">${F('f.material', 'material', { value: it.material })}${F('f.dimensions', 'dimensions', { value: it.dimensions })}</div>
+        <div class="field-row">${F('f.weight', 'weight', { value: it.weight })}${F('f.countryOfOrigin', 'countryOfOrigin', { value: it.countryOfOrigin })}</div>
+        <div class="field-row">${F('f.modelNo', 'modelNo', { value: it.modelNo })}${F('f.partNo', 'partNo', { value: it.partNo })}</div>
+        <div class="field-row">${F('f.manufacturer', 'manufacturer', { value: it.manufacturer })}${F('f.brand', 'brand', { value: it.brand })}</div>
+        ${F('f.supplier', 'supplier', { value: it.supplier })}
+      </div>
+    </details>
+    <details class="form-sec" open>
+      <summary><span>${esc(t('detail.factory'))}</span></summary>
+      <div class="form-body">
+        <div class="field-row">${F('f.department', 'department', { value: it.department })}${F('f.machine', 'machine', { value: it.machine })}</div>
+        <div class="field"><label for="f_station">${esc(t('f.station'))}</label>
+          <input id="f_station" name="station" value="${esc(it.station)}" list="stationList" autocomplete="off">
+          <datalist id="stationList">${stations.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+        </div>
+        ${F('f.storageLocation', 'storageLocation', { value: it.storageLocation })}
+        ${F('f.remarks', 'remarks', { value: it.remarks, textarea: true })}
+      </div>
+    </details>
+    <details class="form-sec" ${fs.newPhotos.length || kept.length ? 'open' : ''}>
+      <summary><span>${esc(t('detail.photos'))}</span><span class="cnt">${kept.length + pending.filter((p) => p.kind === 'item').length}</span></summary>
+      <div class="form-body">
+        <div class="photo-grid">${photoTiles(kept, 'item')}
+          <button type="button" class="add-photo" data-act="addphoto" data-kind="item">${ICONS.photo}<span>${esc(t('form.photoAdd'))}</span></button>
+        </div>
+        <div class="hint" style="margin-top:8px">${esc(t('form.photoHint'))}</div>
+      </div>
+    </details>
+    <details class="form-sec" ${fs.newPhotos.length || keptInst.length ? 'open' : ''}>
+      <summary><span>${esc(t('detail.install'))}</span><span class="cnt">${keptInst.length + pending.filter((p) => p.kind === 'install').length}</span></summary>
+      <div class="form-body">
+        <div class="photo-grid">${photoTiles(keptInst, 'install')}
+          <button type="button" class="add-photo" data-act="addphoto" data-kind="install">${ICONS.photo}<span>${esc(t('form.photoAdd'))}</span></button>
+        </div>
+        <div class="hint" style="margin-top:8px">${esc(t('form.installHint'))}</div>
+      </div>
+    </details>
+    <input type="file" id="photoInputItem" data-kind="item" accept="image/*" multiple hidden>
+    <input type="file" id="photoInputInstall" data-kind="install" accept="image/*" multiple hidden>
+    <div class="sticky-actions">
+      <button type="submit" class="btn">${esc(t('common.save'))}</button>
+      <button type="button" class="btn ghost" data-act="back" style="flex:0 0 auto;min-width:110px">${esc(t('common.cancel'))}</button>
+    </div>
+  </form>`;
+}
+
+function collectForm() {
+  const f = $('#itemForm');
+  const out = {};
+  ['code', 'name', 'altName', 'description', 'category', 'subcategory', 'type', 'uom', 'status',
+    'specs', 'material', 'dimensions', 'weight', 'modelNo', 'partNo', 'manufacturer', 'brand',
+    'supplier', 'countryOfOrigin', 'department', 'machine', 'station', 'storageLocation', 'remarks'
+  ].forEach((k) => { const el = f.elements[k]; out[k] = el ? el.value.trim() : ''; });
+  return out;
+}
+
+async function compressImage(file) {
+  try {
+  const bmp = await createImageBitmap(file);
+  const max = 1400;
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
+  const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.82));
+  return blob || file;
+  } catch (e) { return file; }
+}
+
+function syncFormToState() {
+  if (!formState) return;
+  try { Object.assign(formState.item, collectForm()); } catch (e) {}
+}
+
+async function saveItem() {
+  const f = $('#itemForm');
+  const data = collectForm();
+  let bad = false;
+  const setErr = (name, msg) => {
+    const field = $(`.field[data-f="${name}"]`, f);
+    if (!field) return;
+    field.classList.add('invalid');
+    const e = $('.err', field);
+    if (e && msg) e.textContent = msg;
+    bad = true;
+  };
+  $$('.field.invalid', f).forEach((el) => el.classList.remove('invalid'));
+  if (!data.code) setErr('code', t('form.errCode'));
+  if (!data.name) setErr('name', t('form.errName'));
+  if (data.code) {
+    const nc = normalize(data.code);
+    const dup = Array.from(ITEMS.values()).find((i) => i.id !== formState.id && !i.deleted && normalize(i.code) === nc);
+    if (dup) setErr('code', t('form.errDup'));
+  }
+  if (bad) { toast(t('form.fix')); return; }
+
+  const fs = formState;
+  const base = ITEMS.get(fs.id) || {};
+  const now = new Date().toISOString();
+  const item = Object.assign({}, base, data, {
+    id: fs.id,
+    photoIds: (base.photoIds || []).filter((p) => !fs.removed.includes(p)),
+    installPhotoIds: (base.installPhotoIds || []).filter((p) => !fs.removed.includes(p)),
+    createdAt: base.createdAt || now,
+    updatedAt: now,
+    deleted: base.deleted || 0,
+    deletedAt: base.deletedAt || null
+  });
+  for (const pid of fs.removed) { await DB.delRec('photos', pid); urlCache.delete(pid); }
+  for (const p of fs.newPhotos) {
+    const pid = uid();
+    await DB.putRec('photos', { id: pid, itemId: fs.id, kind: p.kind, mime: p.blob.type || 'image/jpeg', blob: p.blob, createdAt: now });
+    if (p.kind === 'install') item.installPhotoIds.push(pid); else item.photoIds.push(pid);
+  }
+  await DB.putRec('items', item);
+  await DB.setMeta('schemaVersion', DB.DB_VERSION);
+  formState = null;
+  await reload();
+  toast(t('form.saved'));
+  go('item/' + item.id);
+}
+
+/* ---------- categories ---------- */
+function viewCategories() {
+  const items = alive();
+  const counts = new Map();
+  items.forEach((i) => { if (i.category) counts.set(i.category, (counts.get(i.category) || 0) + 1); });
+  const names = catOptions();
+  const rows = names.map((n) => {
+    const subs = Array.from(new Set(items.filter((i) => i.category === n && i.subcategory).map((i) => i.subcategory)));
+    return `<div class="row" data-act="gocat" data-cat="${esc(n)}">
+      <div class="thumb">${esc(n.slice(0, 2))}</div>
+      <div class="row-main"><div class="row-t">${esc(n)}</div><div class="row-s">${esc(t('cat.items', { n: counts.get(n) || 0 }))}${subs.length ? ' · ' + esc(subs.slice(0, 3).join('، ')) : ''}</div></div>
+      <div class="row-end">${ICONS.chev}</div>
+    </div>`;
+  }).join('');
+  return `
+    <div class="notice info">${esc(t('cat.title'))} · ${names.length}</div>
+    <div class="list">${rows || `<div class="empty"><div class="big">${esc(t('cat.empty'))}</div></div>`}</div>
+    <div style="margin-top:14px"><button class="btn ghost" data-act="addcat">${esc(t('cat.add'))}</button></div>`;
+}
+
+/* ---------- settings ---------- */
+function viewSettings() {
+  const items = Array.from(ITEMS.values());
+  const photos = items.reduce((n, i) => n + (i.photoIds || []).length + (i.installPhotoIds || []).length, 0);
+  return `
+    <div class="notice info">${esc(t('set.dataNote'))}</div>
+    <div class="card pad" style="margin-bottom:14px">
+      <div class="kv"><div class="kv-k">${esc(t('dash.total'))}</div><div class="kv-v mono">${items.filter((i) => !i.deleted).length}</div></div>
+      <div class="kv"><div class="kv-k">${esc(t('set.storage'))}</div><div class="kv-v mono" id="storageVal">…</div></div>
+      <div class="kv"><div class="kv-k">${esc(t('set.schema'))}</div><div class="kv-v mono">v${DB.DB_VERSION}</div></div>
+      <div class="kv"><div class="kv-k">${esc(t('common.items'))} · ${esc(t('detail.photos'))}</div><div class="kv-v mono">${esc(t('set.counts', { items: items.length, photos, cats: catOptions().length }))}</div></div>
+    </div>
+    <div class="sec-title"><span>${esc(t('set.lang'))}</span></div>
+    <div style="display:flex;gap:10px;margin-bottom:6px">
+      <button class="btn ${getLang() === 'ar' ? '' : 'ghost'}" data-act="setlang" data-v="ar">العربية</button>
+      <button class="btn ${getLang() === 'en' ? '' : 'ghost'}" data-act="setlang" data-v="en">English</button>
+    </div>
+    <div class="sec-title"><span>${esc(t('set.data'))}</span></div>
+    <div class="card pad">
+      <button class="btn block" data-act="export">${esc(t('set.export'))}</button>
+      <div class="hint" style="margin:6px 0 14px">${esc(t('set.exportHint'))}</div>
+      <button class="btn ghost block" data-act="import">${esc(t('set.import'))}</button>
+      <div class="hint" style="margin:6px 0 0">${esc(t('set.importHint'))}</div>
+      <input type="file" id="importInput" accept="application/json,.json" hidden>
+    </div>
+    <div class="sec-title"><span>${esc(t('x.section'))}</span></div>
+    <div class="card pad">
+      <button class="btn block" data-act="excel-import">${esc(t('x.import'))}</button>
+      <div class="hint" style="margin:6px 0 14px">${esc(t('x.importHint'))}</div>
+      <button class="btn ghost block" data-act="excel-template">${esc(t('x.template'))}</button>
+      <div class="hint" style="margin:6px 0 14px">${esc(t('x.templateHint'))}</div>
+      <button class="btn ghost block" data-act="excel-export">${esc(t('x.export'))}</button>
+      <div class="hint" style="margin:6px 0 0">${esc(t('x.exportHint'))}</div>
+      <input type="file" id="excelInput" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden>
+    </div>
+    <div class="sec-title"><span>${esc(t('common.install'))}</span></div>
+    <div class="card pad">
+      <button class="btn ghost block" data-act="install">${esc(t('app.title'))} — ${esc(t('common.install'))}</button>
+      <div class="hint" style="margin-top:6px">iPhone: Safari ← مشاركة ← إضافة إلى الشاشة الرئيسية · Android: Chrome ← ⋮ ← تثبيت التطبيق</div>
+    </div>
+    <div class="sec-title"><span>${esc(t('set.danger'))}</span></div>
+    <div class="card pad">
+      <button class="btn danger block" data-act="wipe">${esc(t('set.wipe'))}</button>
+      <div class="hint" style="margin-top:6px">${esc(t('set.wipeBody'))}</div>
+    </div>
+    <div class="notice" style="margin-top:14px">${esc(t('set.next'))}</div>`;
+}
+
+async function fillStorage() {
+  const el = $('#storageVal');
+  if (!el) return;
+  try {
+    const est = await navigator.storage.estimate();
+    el.textContent = (est.usage / 1048576).toFixed(1) + ' MB';
+  } catch (e) { el.textContent = '—'; }
+}
+
+/* ---------- backup ---------- */
+function blobToDataURL(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+}
+async function exportBackup() {
+  const data = await DB.exportAll();
+  const photos = [];
+  for (const p of data.photos) {
+    photos.push({ id: p.id, itemId: p.itemId, kind: p.kind, mime: p.mime, createdAt: p.createdAt, data: await blobToDataURL(p.blob) });
+  }
+  const payload = {
+    app: 'factory-item-catalog', format: 1, schemaVersion: DB.DB_VERSION,
+    exportedAt: new Date().toISOString(),
+    items: data.items, categories: data.categories, photos,
+    models: data.models || [], bom: data.bom || []
+  };
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'FIC-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast(t('set.exported'));
+}
+async function importBackup(file) {
+  const text = await file.text();
+  let data;
+  try { data = JSON.parse(text); } catch (e) { toast(t('set.importErr')); return; }
+  if (!data || data.app !== 'factory-item-catalog' || !Array.isArray(data.items)) { toast(t('set.importErr')); return; }
+  showModal({
+    title: t('set.replaceTitle'), body: t('set.replaceBody'),
+    actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.confirm'), cls: 'danger', onClick: async () => {
+        const photos = [];
+        for (const p of (data.photos || [])) {
+          const blob = await (await fetch(p.data)).blob();
+          photos.push({ id: p.id, itemId: p.itemId, kind: p.kind || 'item', mime: p.mime || blob.type, blob, createdAt: p.createdAt || new Date().toISOString() });
+        }
+        await DB.replaceAll({ items: data.items, categories: data.categories || [], photos, models: data.models || [], bom: data.bom || [], meta: [{ k: 'seeded', v: 1 }, { k: 'schemaVersion', v: DB.DB_VERSION }] });
+        urlCache.clear(); BOM.clear();
+        await reload();
+        toast(t('set.imported'));
+        go('dashboard');
+      } }
+    ]
+  });
+}
+
+/* ---------- modal ---------- */
+function showModal({ title, body, actions = [], input = null }) {
+  modalRoot.innerHTML = `
+    <div class="modal-back">
+      <div class="modal" role="dialog" aria-modal="true">
+        <h3>${esc(title)}</h3>
+        ${body ? `<p>${esc(body)}</p>` : ''}
+        ${input ? `<div class="field"><label>${esc(input.label)}</label><input id="modalInput" value="${esc(input.value || '')}" placeholder="${esc(input.ph || '')}" autocomplete="off"></div>` : ''}
+        <div class="modal-actions">
+          ${actions.map((a, i) => `<button class="btn ${a.cls || ''}" data-modal-i="${i}">${esc(a.label)}</button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+  const close = () => { modalRoot.innerHTML = ''; };
+  $$('[data-modal-i]', modalRoot).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const a = actions[Number(btn.getAttribute('data-modal-i'))];
+      const val = input ? ($('#modalInput') || {}).value : null;
+      close();
+      if (a && a.onClick) await a.onClick(val);
+    });
+  });
+  if (input) setTimeout(() => { const el = $('#modalInput'); if (el) el.focus(); }, 60);
+}
+
+/* ---------- routing ---------- */
+function go(path) {
+  const h = '#/' + path;
+  if (location.hash === h) { route(); } else { location.hash = h; }
+}
+async function route() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const parts = raw.split('/');
+  const seg = parts[0] || 'dashboard';
+  if (seg === 'item') { state.view = 'item'; state.id = decodeURIComponent(parts[1] || ''); }
+  else if (seg === 'edit') { state.view = 'edit'; state.id = decodeURIComponent(parts[1] || ''); formState = null; }
+  else if (seg === 'new') { state.view = 'new'; formState = null; }
+  else if (seg === 'items') { state.view = 'items'; }
+  else if (seg === 'categories') { state.view = 'categories'; }
+  else if (seg === 'buses') { state.view = 'buses'; }
+  else if (seg === 'import') { state.view = 'import'; }
+  else if (seg === 'bus') { state.view = 'bus'; state.busId = decodeURIComponent(parts[1] || ''); }
+  else if (seg === 'settings') { state.view = 'settings'; }
+  else { state.view = 'dashboard'; }
+  if (state.view === 'buses') { await loadAllBom(); }
+  if (state.view === 'bus' && state.busId) { await loadBom(state.busId); }
+  render();
+  if (state.view === 'settings') fillStorage();
+  if (state.view === 'item') fillUsedIn(state.id);
+  window.scrollTo(0, 0);
+}
+
+/* ---------- buses & BOM ---------- */
+async function loadBom(modelId) {
+  const db = await DB.openDB();
+  const lines = await new Promise((res, rej) => {
+    const r = db.transaction('bom', 'readonly').objectStore('bom').index('modelId').getAll(modelId);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  BOM.set(modelId, lines);
+  return lines;
+}
+const bomLines = (modelId) => BOM.get(modelId) || [];
+async function loadAllBom() {
+  const db = await DB.openDB();
+  const all = await new Promise((res, rej) => {
+    const r = db.transaction('bom', 'readonly').objectStore('bom').getAll();
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  BOM.clear();
+  for (const l of all) {
+    const arr = BOM.get(l.modelId) || [];
+    arr.push(l);
+    BOM.set(l.modelId, arr);
+  }
+}
+function childLines(modelId, parentId) {
+  return bomLines(modelId)
+    .filter((l) => (l.parentId || null) === (parentId || null))
+    .sort((a, b) => (a.sort || 0) - (b.sort || 0) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+function bomStats(modelId) {
+  const lines = bomLines(modelId);
+  const items = lines.filter((l) => l.kind === 'item');
+  const qty = items.reduce((n, l) => n + (Number(l.qty) || 0), 0);
+  return { lines: lines.length, items: items.length, groups: lines.length - items.length, qty };
+}
+function nextSort(modelId, parentId) {
+  const kids = childLines(modelId, parentId);
+  return kids.length ? Math.max(...kids.map((k) => k.sort || 0)) + 1 : 1;
+}
+
+function viewBuses() {
+  const models = Array.from(MODELS.values()).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ar'));
+  if (!models.length) {
+    return `<div class="empty"><div class="big">${esc(t('buses.empty'))}</div><div class="sub">${esc(t('buses.emptySub'))}</div>
+      <div style="margin-top:16px"><button class="btn" data-act="addmodel" style="max-width:240px;margin:0 auto">${ICONS.plus}<span>${esc(t('buses.add'))}</span></button></div></div>`;
+  }
+  const rows = models.map((m) => {
+    const st = bomStats(m.id);
+    return `<div class="row" data-act="gobus" data-id="${esc(m.id)}">
+      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.bus}</div>
+      <div class="row-main">
+        <div class="row-t">${esc(m.name)}</div>
+        <div class="row-s mono">${esc(m.code)} · ${esc(t('buses.itemsCount', { n: st.items }))} · ${esc(t('buses.linesCount', { n: st.lines }))}</div>
+      </div>
+      <div class="row-end">${ICONS.chev}</div>
+    </div>`;
+  }).join('');
+  return `<div class="list">${rows}</div>
+    <div style="margin-top:14px"><button class="btn ghost" data-act="addmodel">${esc(t('buses.add'))}</button></div>`;
+}
+
+function bomRowHTML(modelId, line, depth) {
+  const pad = 10 + depth * 16;
+  if (line.kind === 'group') {
+    const kids = childLines(modelId, line.id);
+    const open = !state.collapsed.has(line.id);
+    return `<div class="bom-row group" data-act="toggle" data-id="${esc(line.id)}" style="padding-inline-start:${pad}px">
+        <span class="tw">${open ? ICONS.chevDown : ICONS.chev}</span>
+        <div class="bom-main">
+          <div class="bom-t">${esc(line.label || '—')}</div>
+          <div class="bom-s">${esc(t('buses.linesCount', { n: kids.length }))}</div>
+        </div>
+        <div class="bom-act">
+          <button class="icon-sq" data-act="addline" data-parent="${esc(line.id)}" title="${esc(t('bom.addItem'))}">${ICONS.plus}</button>
+          <button class="icon-sq" data-act="addgroup" data-parent="${esc(line.id)}" title="${esc(t('bom.addGroup'))}">${ICONS.cats}</button>
+          <button class="icon-sq" data-act="editline" data-id="${esc(line.id)}">${ICONS.pencil}</button>
+        </div>
+      </div>` + (open ? kids.map((k) => bomRowHTML(modelId, k, depth + 1)).join('') : '');
+  }
+  const it = ITEMS.get(line.itemId);
+  const gone = !it || it.deleted;
+  const name = it ? it.name : '—';
+  const code = it ? it.code : '';
+  const station = line.station || (it ? it.station : '');
+  const first = it && it.photoIds && it.photoIds[0];
+  const thumb = first ? `<div class="thumb sm" data-photo="${esc(first)}"></div>` : `<div class="thumb sm">${esc(name.slice(0, 2))}</div>`;
+  return `<div class="bom-row item" data-act="open" data-id="${esc(it ? it.id : '')}" style="padding-inline-start:${pad}px">
+      <span class="tw"></span>
+      ${thumb}
+      <div class="bom-main">
+        <div class="bom-t">${esc(name)}${gone ? ` <span class="tag off">${esc(t('bom.deletedItem'))}</span>` : ''}</div>
+        <div class="bom-s mono">${esc(code)}${station ? ' · ' + esc(station) : ''}</div>
+      </div>
+      <span class="qty">${esc(String(line.qty))} ${esc(line.uom || '')}</span>
+      <button class="icon-sq" data-act="editline" data-id="${esc(line.id)}">${ICONS.pencil}</button>
+    </div>`;
+}
+
+function viewBus(modelId) {
+  const m = MODELS.get(modelId);
+  if (!m) return `<div class="empty"><div class="big">${esc(t('buses.empty'))}</div></div>`;
+  const st = bomStats(modelId);
+  const roots = childLines(modelId, null);
+  const tree = roots.length ? roots.map((l) => bomRowHTML(modelId, l, 0)).join('')
+    : `<div class="empty"><div class="big">${esc(t('bom.empty'))}</div><div class="sub">${esc(t('bom.emptySub'))}</div></div>`;
+  return `
+  <div class="card pad" style="margin-bottom:12px">
+    <div class="kv"><div class="kv-k">${esc(t('buses.code'))}</div><div class="kv-v mono">${esc(m.code)}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('buses.itemsCount', { n: st.items }))}</div><div class="kv-v mono">${esc(t('buses.linesCount', { n: st.lines }))} · ${esc(t('buses.groupsCount', { n: st.groups }))}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bom.totalQty'))}</div><div class="kv-v mono">${st.qty}</div></div>
+    ${m.notes ? `<div class="kv"><div class="kv-k">${esc(t('buses.notes'))}</div><div class="kv-v">${esc(m.notes)}</div></div>` : ''}
+  </div>
+  <div class="sec-title"><span>${esc(t('bom.title'))}</span></div>
+  <div class="list">${tree}</div>
+  <div style="display:flex;gap:10px;margin-top:12px">
+    <button class="btn" data-act="addline">${ICONS.plus}<span>${esc(t('bom.addItem'))}</span></button>
+    <button class="btn ghost" data-act="addgroup">${esc(t('bom.addGroup'))}</button>
+  </div>
+  <div class="sep"></div>
+  <div style="display:flex;gap:10px">
+    <button class="btn ghost" data-act="exportbom" data-id="${esc(m.id)}">${esc(t('x.exportBom'))}</button>
+    <button class="btn ghost" data-act="editmodel" data-id="${esc(m.id)}">${esc(t('common.edit'))}</button>
+    <button class="btn danger" data-act="delmodel" data-id="${esc(m.id)}">${esc(t('common.delete'))}</button>
+  </div>`;
+}
+
+async function deleteLineTree(modelId, lineId) {
+  const lines = bomLines(modelId);
+  const ids = new Set([lineId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const l of lines) {
+      if (l.parentId && ids.has(l.parentId) && !ids.has(l.id)) { ids.add(l.id); grew = true; }
+    }
+  }
+  for (const id of ids) await DB.delRec('bom', id);
+  await loadBom(modelId);
+}
+
+function openModelSheet(opts) {
+  const model = opts && opts.model ? opts.model : null;
+  const m = model || { id: uid(), code: '', name: '', notes: '' };
+  const close = () => { modalRoot.innerHTML = ''; };
+  modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
+    <h3>${esc(model ? t('buses.edit') : t('buses.add'))}</h3>
+    <div class="field"><label>${esc(t('buses.code'))}</label><input id="mCode" value="${esc(m.code || '')}" placeholder="GB-1200" autocomplete="off"></div>
+    <div class="field"><label>${esc(t('buses.name'))}</label><input id="mName" value="${esc(m.name || '')}" placeholder="أتوبيس GB 1200" autocomplete="off"></div>
+    <div class="field"><label>${esc(t('buses.notes'))} <span class="en">${esc(t('common.optional'))}</span></label><textarea id="mNotes">${esc(m.notes || '')}</textarea></div>
+    <div class="modal-actions">
+      <button class="btn ghost" data-sheet="cancel">${esc(t('common.cancel'))}</button>
+      <button class="btn" data-sheet="save">${esc(t('common.save'))}</button>
+    </div></div></div>`;
+  $('[data-sheet="cancel"]').onclick = close;
+  $('[data-sheet="save"]').onclick = async () => {
+    const code = $('#mCode').value.trim();
+    const name = $('#mName').value.trim();
+    if (!code || !name) { toast(t('form.fix')); return; }
+    const now = new Date().toISOString();
+    const rec = Object.assign({}, m, { code, name, notes: $('#mNotes').value.trim(), createdAt: m.createdAt || now, updatedAt: now, deleted: 0 });
+    await DB.putRec('models', rec);
+    MODELS.set(rec.id, rec);
+    close();
+    toast(t('form.saved'));
+    if (!model) { state.collapsed = new Set(); go('bus/' + rec.id); } else { await loadAllBom(); render(); }
+  };
+}
+
+function openLineSheet(opts) {
+  const modelId = opts.modelId;
+  const parentId = opts.parentId || null;
+  const line = opts.line || null;
+  const kind = opts.kind || (line ? line.kind : 'item');
+  let picked = line && line.kind === 'item' ? ITEMS.get(line.itemId) : null;
+  let stage = kind === 'group' ? 'group' : (picked ? 'form' : 'pick');
+  const draft = {
+    qty: line && line.qty != null ? line.qty : 1,
+    uom: line ? (line.uom || '') : (picked ? (picked.uom || '') : ''),
+    station: line ? (line.station || '') : (picked ? (picked.station || '') : ''),
+    label: line ? (line.label || '') : ''
+  };
+  const close = () => { modalRoot.innerHTML = ''; };
+  const back = () => { close(); render(); };
+
+  function header(title) { return `<h3>${esc(title)}</h3>`; }
+  function cancelBtn() { return `<button class="btn ghost" data-sheet="cancel">${esc(t('common.cancel'))}</button>`; }
+
+  function draw() {
+    if (stage === 'pick') {
+      modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
+        ${header(t('bom.pickItem'))}
+        <div class="search">${ICONS.search}<input id="pickQ" type="search" placeholder="${esc(t('bom.searchItem'))}" autocomplete="off"><button class="clear" data-sheet="clear">×</button></div>
+        <div class="pick-list" id="pickList"></div>
+        <div class="modal-actions">${cancelBtn()}</div>
+      </div></div>`;
+      const drawList = () => {
+        const q = normalize(($('#pickQ') || {}).value || '');
+        const toks = q.split(' ').filter(Boolean);
+        const list = alive().filter((it) => { const k = searchKey(it); return toks.every((tk) => k.includes(tk)); })
+          .sort((a, b) => a.code.localeCompare(b.code)).slice(0, 40);
+        $('#pickList').innerHTML = list.length ? list.map((it) => `
+          <div class="pick-item" data-pick="${esc(it.id)}">
+            <div class="thumb sm">${esc(it.name.slice(0, 2))}</div>
+            <div class="row-main"><div class="row-t">${esc(it.name)}</div><div class="row-s mono">${esc(it.code)}${it.station ? ' · ' + esc(it.station) : ''}</div></div>
+          </div>`).join('') : `<div style="padding:16px;text-align:center;color:var(--ink-3);font-size:13px">${esc(t('items.empty'))}</div>`;
+      };
+      drawList();
+      $('#pickQ').addEventListener('input', drawList);
+      $('[data-sheet="clear"]').onclick = () => { $('#pickQ').value = ''; drawList(); };
+      $('[data-sheet="cancel"]').onclick = back;
+      $('#pickList').addEventListener('click', (e) => {
+        const row = e.target.closest('[data-pick]');
+        if (!row) return;
+        picked = ITEMS.get(row.getAttribute('data-pick'));
+        draft.uom = picked.uom || '';
+        draft.station = picked.station || '';
+        stage = 'form';
+        draw();
+      });
+      return;
+    }
+
+    if (stage === 'group') {
+      modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
+        ${header(line ? t('bom.editLine') : t('bom.addGroup'))}
+        <div class="field"><label>${esc(t('bom.groupName'))}</label><input id="gLabel" value="${esc(draft.label)}" placeholder="مجموعة الشاسيه" autocomplete="off"></div>
+        <div class="modal-actions">
+          ${cancelBtn()}
+          <button class="btn" data-sheet="save">${esc(t('common.save'))}</button>
+        </div>
+        ${line ? `<div style="margin-top:10px"><button class="btn danger block" data-sheet="del">${esc(t('bom.deleteLine'))}</button></div>` : ''}
+      </div></div>`;
+      $('[data-sheet="cancel"]').onclick = back;
+      $('[data-sheet="save"]').onclick = async () => {
+        const label = $('#gLabel').value.trim();
+        if (!label) { toast(t('form.fix')); return; }
+        const now = new Date().toISOString();
+        const rec = {
+          id: line ? line.id : uid(), modelId, parentId, kind: 'group', itemId: null, label,
+          qty: 0, uom: '', station: '',
+          sort: line ? (line.sort || 0) : nextSort(modelId, parentId),
+          createdAt: line ? line.createdAt : now, updatedAt: now
+        };
+        await DB.putRec('bom', rec);
+        if (parentId) state.collapsed.delete(parentId);
+        await loadBom(modelId);
+        close(); toast(t('bom.saved')); render();
+      };
+      const del = $('[data-sheet="del"]');
+      if (del) del.onclick = async () => {
+        close();
+        showModal({ title: t('bom.deleteLine'), body: t('bom.deleteBody'), actions: [
+          { label: t('common.cancel'), cls: 'ghost' },
+          { label: t('common.delete'), cls: 'danger', onClick: async () => { await deleteLineTree(modelId, line.id); toast(t('toast.deleted')); render(); } }
+        ] });
+      };
+      return;
+    }
+
+    // item form
+    const it = picked;
+    const uoms = Array.from(new Set(alive().map((i) => i.uom).filter(Boolean)));
+    const stations = stationOptions();
+    modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
+      ${header(line ? t('bom.editLine') : t('bom.newLine'))}
+      <div class="card pad" style="margin-bottom:12px;box-shadow:none">
+        <div class="row-t">${esc(it.name)}</div>
+        <div class="row-s mono">${esc(it.code)}${it.station ? ' · ' + esc(it.station) : ''}</div>
+      </div>
+      <div class="field"><label>${esc(t('bom.qty'))} <span class="en">per bus</span></label><input id="lQty" type="number" inputmode="decimal" min="0" step="any" value="${esc(draft.qty)}"></div>
+      <div class="field-row">
+        <div class="field"><label>${esc(t('bom.uom'))}</label><input id="lUom" value="${esc(draft.uom)}" list="uomList" autocomplete="off"><datalist id="uomList">${uoms.map((u) => `<option value="${esc(u)}"></option>`).join('')}</datalist></div>
+        <div class="field"><label>${esc(t('bom.station'))}</label><input id="lStation" value="${esc(draft.station)}" list="stList" autocomplete="off"><datalist id="stList">${stations.map((x) => `<option value="${esc(x)}"></option>`).join('')}</datalist></div>
+      </div>
+      <div class="modal-actions">
+        ${cancelBtn()}
+        <button class="btn" data-sheet="save">${esc(t('common.save'))}</button>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:10px">
+        <button class="btn ghost sm" data-sheet="change">${esc(t('bom.changeItem'))}</button>
+        ${line ? `<button class="btn danger sm" data-sheet="del">${esc(t('bom.deleteLine'))}</button>` : ''}
+      </div>
+    </div></div>`;
+    $('[data-sheet="cancel"]').onclick = back;
+    $('[data-sheet="change"]').onclick = () => { stage = 'pick'; draw(); };
+    $('[data-sheet="save"]').onclick = async () => {
+      const qty = Number($('#lQty').value);
+      if (!(qty >= 0)) { toast(t('form.fix')); return; }
+      const now = new Date().toISOString();
+      const rec = {
+        id: line ? line.id : uid(), modelId, parentId, kind: 'item', itemId: picked.id,
+        label: '', qty, uom: $('#lUom').value.trim(), station: $('#lStation').value.trim(),
+        sort: line ? (line.sort || 0) : nextSort(modelId, parentId),
+        createdAt: line ? line.createdAt : now, updatedAt: now
+      };
+      await DB.putRec('bom', rec);
+      if (parentId) state.collapsed.delete(parentId);
+      await loadBom(modelId);
+      close(); toast(t('bom.saved')); render();
+    };
+    const del = $('[data-sheet="del"]');
+    if (del) del.onclick = async () => {
+      close();
+      showModal({ title: t('bom.deleteLine'), body: t('bom.deleteBody'), actions: [
+        { label: t('common.cancel'), cls: 'ghost' },
+        { label: t('common.delete'), cls: 'danger', onClick: async () => { await deleteLineTree(modelId, line.id); toast(t('toast.deleted')); render(); } }
+      ] });
+    };
+  }
+  draw();
+}
+
+async function fillUsedIn(itemId) {
+  const el = document.getElementById('usedIn');
+  if (!el) return;
+  const db = await DB.openDB();
+  const lines = await new Promise((res, rej) => {
+    const r = db.transaction('bom', 'readonly').objectStore('bom').index('itemId').getAll(itemId);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const byModel = new Map();
+  for (const l of lines) byModel.set(l.modelId, (byModel.get(l.modelId) || 0) + (Number(l.qty) || 0));
+  if (!byModel.size) {
+    el.innerHTML = `<div style="color:var(--ink-3);font-size:13px">${esc(t('item.usedInNone'))}</div>`;
+    return;
+  }
+  el.innerHTML = Array.from(byModel.entries()).map(([mid, qty]) => {
+    const m = MODELS.get(mid);
+    if (!m) return '';
+    return `<div class="row" data-act="gobus" data-id="${esc(mid)}">
+      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.bus}</div>
+      <div class="row-main"><div class="row-t">${esc(m.name)}</div><div class="row-s mono">${esc(m.code)}</div></div>
+      <div class="row-end"><span class="qty">${esc(t('item.usedInQty', { n: qty }))}</span>${ICONS.chev}</div>
+    </div>`;
+  }).join('');
+}
+
+/* ---------- excel ---------- */
+const FIELD_DEFS = [
+  { key: 'code', ar: 'كود الصنف', en: 'Item code', aliases: ['code', 'item code', 'itemcode', 'item no', 'itemno', 'item', 'sku', 'part code', 'material code', 'كود الصنف', 'الكود', 'كود', 'رقم الصنف', 'رقم البند', 'كود المنتج', 'كود المادة', 'الكود الكود'] },
+  { key: 'name', ar: 'اسم الصنف', en: 'Item name', aliases: ['name', 'item name', 'itemname', 'part name', 'partname', 'item', 'اسم الصنف', 'اسم', 'الاسم', 'الصنف', 'البيان', 'بيان', 'وصف الصنف', 'المادة', 'الخامة'] },
+  { key: 'altName', ar: 'اسم بديل', en: 'Alternative name', aliases: ['alternative name', 'alt name', 'altname', 'english name', 'name en', 'english', 'اسم بديل', 'الاسم البديل', 'الاسم بالانجليزي', 'الاسم الانجليزي'] },
+  { key: 'description', ar: 'الوصف', en: 'Description', aliases: ['description', 'desc', 'details', 'long text', 'الوصف', 'وصف', 'تفاصيل', 'الشرح'] },
+  { key: 'category', ar: 'التصنيف', en: 'Category', aliases: ['category', 'group', 'main category', 'class', 'type of item', 'التصنيف', 'الفئة', 'المجموعة', 'فئة', 'البند'] },
+  { key: 'subcategory', ar: 'تصنيف فرعي', en: 'Subcategory', aliases: ['subcategory', 'sub category', 'sub-category', 'sub group', 'تصنيف فرعي', 'التصنيف الفرعي', 'فئة فرعية', 'مجموعة فرعية'] },
+  { key: 'type', ar: 'النوع', en: 'Item type', aliases: ['type', 'item type', 'itemtype', 'kind', 'النوع', 'نوع الصنف', 'نوع'] },
+  { key: 'uom', ar: 'وحدة القياس', en: 'UOM', aliases: ['uom', 'unit', 'units', 'unit of measure', 'measure', 'وحدة القياس', 'الوحدة', 'وحدة', 'الوحده'] },
+  { key: 'status', ar: 'الحالة', en: 'Status', aliases: ['status', 'state', 'active', 'الحالة', 'الوضع', 'حالة الصنف'] },
+  { key: 'specs', ar: 'المواصفات الفنية', en: 'Specifications', aliases: ['specifications', 'specs', 'spec', 'technical specs', 'technical', 'المواصفات الفنية', 'المواصفات', 'مواصفات', 'المواصفه'] },
+  { key: 'material', ar: 'الخامة', en: 'Material', aliases: ['material', 'made of', 'الخامة', 'المادة', 'المواد', 'خامة'] },
+  { key: 'dimensions', ar: 'الأبعاد', en: 'Dimensions', aliases: ['dimensions', 'dimension', 'size', 'dims', 'الأبعاد', 'المقاس', 'القياسات', 'مقاس', 'أبعاد'] },
+  { key: 'weight', ar: 'الوزن', en: 'Weight', aliases: ['weight', 'wt', 'الوزن', 'وزن'] },
+  { key: 'modelNo', ar: 'رقم الموديل', en: 'Model number', aliases: ['model number', 'model no', 'modelno', 'model', 'موديل', 'رقم الموديل', 'الموديل'] },
+  { key: 'partNo', ar: 'رقم القطعة', en: 'Part number', aliases: ['part number', 'part no', 'partno', 'part', 'oem', 'رقم القطعة', 'كود القطعة', 'رقم القطعه', 'قطعة رقم'] },
+  { key: 'manufacturer', ar: 'المصنّع', en: 'Manufacturer', aliases: ['manufacturer', 'maker', 'mfg', 'made by', 'المصنع', 'المصنّع', 'الشركة المصنعة', 'الماركة المصنعة'] },
+  { key: 'brand', ar: 'الماركة', en: 'Brand', aliases: ['brand', 'trade mark', 'الماركة', 'العلامة التجارية', 'الماركه', 'ماركة'] },
+  { key: 'supplier', ar: 'المورد', en: 'Supplier', aliases: ['supplier', 'vendor', 'seller', 'المورد', 'الموردون'] },
+  { key: 'countryOfOrigin', ar: 'بلد المنشأ', en: 'Country of origin', aliases: ['country of origin', 'origin', 'country', 'made in', 'بلد المنشأ', 'بلد المنشا', 'المنشأ', 'بلد'] },
+  { key: 'department', ar: 'القسم', en: 'Department', aliases: ['department', 'dept', 'section', 'division', 'القسم', 'الإدارة', 'الادارة'] },
+  { key: 'machine', ar: 'الماكينة', en: 'Machine', aliases: ['machine', 'equipment', 'asset', 'الماكينة', 'المعدة', 'المعدات', 'الماكينه'] },
+  { key: 'station', ar: 'محطة التركيب', en: 'Station', aliases: ['station', 'installation station', 'assembly station', 'work station', 'workstation', 'line', 'محطة التركيب', 'المحطة', 'محطة', 'الخط', 'خط الانتاج'] },
+  { key: 'storageLocation', ar: 'مكان التخزين', en: 'Storage location', aliases: ['storage location', 'location', 'store', 'storage', 'bin', 'shelf', 'مكان التخزين', 'المخزن', 'الموقع', 'الرف', 'المستودع'] },
+  { key: 'remarks', ar: 'ملاحظات', en: 'Remarks', aliases: ['remarks', 'remark', 'notes', 'note', 'comment', 'comments', 'ملاحظات', 'ملاحظة', 'الملاحظات', 'تعليق'] }
+];
+const FIELD_BY_KEY = new Map(FIELD_DEFS.map((f) => [f.key, f]));
+const ALIAS = new Map();
+FIELD_DEFS.forEach((f) => {
+  [f.ar, f.en].concat(f.aliases).forEach((a) => {
+    const n = normHeader(a);
+    if (n && !ALIAS.has(n)) ALIAS.set(n, f.key);
+  });
+});
+const ALIAS_KEYS = Array.from(ALIAS.keys()).sort((a, b) => b.length - a.length);
+let importState = null;
+let importResult = null;
+
+function normHeader(v) {
+  return normalize(String(v == null ? '' : v).replace(/\u00a0/g, ' '))
+    .replace(/^[\s\d]+[).\-:]?\s*/, '')
+    .replace(/[^\w\u0600-\u06FF]/g, '');
+}
+function xlsxReady() { return typeof XLSX !== 'undefined'; }
+function todayTag() { return new Date().toISOString().slice(0, 10); }
+
+function matchField(cell) {
+  const h = normHeader(cell);
+  if (!h) return null;
+  if (ALIAS.has(h)) return ALIAS.get(h);
+  let bestKey = null, bestLen = 0;
+  for (const alias of ALIAS_KEYS) {
+    if (alias.length < 3) continue;
+    if (h.includes(alias) && alias.length > bestLen) { bestKey = ALIAS.get(alias); bestLen = alias.length; }
+  }
+  if (bestKey && bestLen >= Math.min(4, Math.max(3, Math.floor(h.length * 0.4)))) return bestKey;
+  if (bestKey) return bestKey;
+  for (const alias of ALIAS_KEYS) {
+    if (alias.length >= 4 && h.length >= 4 && alias.includes(h)) return ALIAS.get(alias);
+  }
+  return null;
+}
+
+function parseStatus(v) {
+  const s = normalize(String(v || ''));
+  if (!s) return 'active';
+  if (/inactive|موقوف|غير مفعل|معطل|متوقف|ايقاف|off/.test(s)) return 'inactive';
+  return 'active';
+}
+
+function cleanCell(v) {
+  if (v == null) return '';
+  if (typeof v === 'number') return String(v);
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  return String(v).replace(/\u00a0/g, ' ').trim();
+}
+
+function findHeader(rows) {
+  let best = null;
+  const limit = Math.min(rows.length, 15);
+  for (let i = 0; i < limit; i++) {
+    const row = rows[i] || [];
+    const matches = row.filter((c) => matchField(c)).length;
+    const filled = row.filter((c) => cleanCell(c) !== '').length;
+    if (matches >= 2 && (!best || matches > best.matches)) best = { headerRow: i, matches, filled };
+  }
+  return best;
+}
+
+function buildColumns(rows, headerRow) {
+  const header = rows[headerRow] || [];
+  const next = rows[headerRow + 1] || [];
+  const cols = [];
+  const extra = [];
+  const used = new Set();
+  header.forEach((cell, idx) => {
+    const key = matchField(cell);
+    if (key && !used.has(key)) { used.add(key); cols.push({ idx, key, label: cleanCell(cell) }); return; }
+    if (key && used.has(key)) return;
+    const label = cleanCell(cell);
+    if (label) extra.push({ idx, label });
+  });
+  // a second header row below (merged / two-row headers) fills the gaps
+  let sub = false;
+  const nextFilled = next.filter((c) => cleanCell(c) !== '').length;
+  const nextMatches = next.filter((c) => matchField(c)).length;
+  if (nextFilled >= 2 && nextMatches >= 2 && nextMatches >= Math.ceil(nextFilled * 0.5)) {
+    next.forEach((cell, idx) => {
+      const key = matchField(cell);
+      if (!key || used.has(key)) return;
+      const label = cleanCell(cell);
+      const dup = cols.find((c) => c.idx === idx);
+      if (dup) return;
+      used.add(key);
+      cols.push({ idx, key, label });
+      sub = true;
+    });
+    if (sub) {
+      const subIdx = new Set(cols.map((c) => c.idx));
+      for (let i = extra.length - 1; i >= 0; i--) if (subIdx.has(extra[i].idx)) extra.splice(i, 1);
+    }
+  }
+  return { cols, extra, dataStart: headerRow + (sub ? 2 : 1), sub };
+}
+
+function analyzeSheet(name, rows) {
+  const head = findHeader(rows);
+  if (!head) return { name, ok: false, reason: 'noheaders', rows: 0, errors: [], cols: [], extra: [], out: [] };
+  const { cols, extra, dataStart } = buildColumns(rows, head.headerRow);
+  const seenCodes = new Map();
+  const out = [];
+  const errors = [];
+  for (let r = dataStart; r < rows.length; r++) {
+    const raw = rows[r] || [];
+    const excelRow = r + 1;
+    const filledCells = raw.map(cleanCell).filter((x) => x !== '');
+    if (!filledCells.length) continue;
+    const data = {};
+    FIELD_DEFS.forEach((f) => { data[f.key] = ''; });
+    const attrs = {};
+    let mapped = 0;
+    cols.forEach(({ idx, key }) => {
+      const v = cleanCell(raw[idx]);
+      if (v) { mapped++; data[key] = v; }
+    });
+    extra.forEach(({ idx, label }) => {
+      const v = cleanCell(raw[idx]);
+      if (v) attrs[label] = v;
+    });
+    if (!mapped && !Object.keys(attrs).length) { errors.push({ row: excelRow, msg: t('x.errUnreadable'), sheet: name }); continue; }
+    let code = data.code.trim();
+    const name2 = data.name.trim();
+    if (!code && data.partNo) { code = data.partNo.trim(); data.code = code; }
+    if (!code) { errors.push({ row: excelRow, msg: t('x.errNoCode'), sheet: name, code: name2 }); continue; }
+    if (!name2) { errors.push({ row: excelRow, msg: t('x.errNoName'), sheet: name, code }); continue; }
+    const key = normalize(code);
+    if (seenCodes.has(key)) { errors.push({ row: excelRow, msg: t('x.errDupFile', { n: seenCodes.get(key) }), sheet: name, code }); continue; }
+    seenCodes.set(key, excelRow);
+    const existing = Array.from(ITEMS.values()).find((i) => normalize(i.code) === key);
+    data.status = parseStatus(data.status);
+    out.push({ excelRow, sheet: name, data, attrs, existingId: existing ? existing.id : null, action: existing ? (existing.deleted ? 'restore' : 'update') : 'new' });
+  }
+  return { name, ok: out.length > 0 || errors.length > 0, rows: out.length, errors, cols, extra, out };
+}
+
+function analyzeWorkbook(wb) {
+  const sheets = [];
+  for (const name of wb.SheetNames) {
+    let rows = [];
+    try {
+      rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false });
+    } catch (e) { rows = []; }
+    if (!rows.length) { sheets.push({ name, ok: false, reason: 'empty', rows: 0, errors: [], cols: [], extra: [], out: [] }); continue; }
+    sheets.push(analyzeSheet(name, rows));
+  }
+  return sheets;
+}
+
+async function handleExcelFile(file) {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false });
+    const sheets = analyzeWorkbook(wb);
+    const usable = sheets.filter((s) => (s.out && s.out.length) || (s.errors && s.errors.length));
+    if (!usable.length) { toast(t('x.errHeaders')); return; }
+    const rows = [].concat(...usable.map((s) => s.out));
+    const errors = [].concat(...usable.map((s) => s.errors));
+    const colKeys = new Set();
+    const extraLabels = new Set();
+    usable.forEach((s) => { s.cols.forEach((c) => colKeys.add(c.key)); s.extra.forEach((e) => extraLabels.add(e.label)); });
+    importState = {
+      fileName: file.name,
+      sheets: usable.map((s) => ({ name: s.name, rows: s.out.length, errors: s.errors.length })),
+      ignoredSheets: sheets.filter((s) => !(s.out.length || s.errors.length)).map((s) => s.name),
+      rows, errors,
+      total: rows.length + errors.length,
+      newCount: rows.filter((r) => r.action === 'new').length,
+      updCount: rows.filter((r) => r.action !== 'new').length,
+      cols: Array.from(colKeys), extraLabels: Array.from(extraLabels)
+    };
+    importResult = null;
+    go('import');
+  } catch (e) {
+    console.error('xlsx-import', e && (e.stack || e.message || e));
+    toast(t('x.errRead'));
+  }
+}
+
+function colChips(keys) {
+  return keys.map((k) => `<span class="tag st">${esc(FIELD_BY_KEY.has(k) ? (getLang() === 'ar' ? FIELD_BY_KEY.get(k).ar : FIELD_BY_KEY.get(k).en) : k)}</span>`).join(' ');
+}
+
+function viewImport() {
+  if (importResult) return viewImportResult();
+  if (!importState) {
+    return `<div class="empty"><div class="big">${esc(t('x.emptyTitle'))}</div><div class="sub">${esc(t('x.emptySub'))}</div>
+      <div style="margin-top:16px"><button class="btn" data-act="excel-import" style="max-width:240px;margin:0 auto">${esc(t('x.import'))}</button></div></div>`;
+  }
+  const st = importState;
+  const preview = st.rows.slice(0, 8).map((r) => `<div class="row" style="cursor:default">
+      <div class="thumb">${esc(r.data.name.slice(0, 2))}</div>
+      <div class="row-main"><div class="row-t">${esc(r.data.name)}</div><div class="row-s mono">${esc(r.data.code)}${r.data.station ? ' · ' + esc(r.data.station) : ''}${Object.keys(r.attrs || {}).length ? ' · +' + Object.keys(r.attrs).length : ''}</div></div>
+      <span class="tag ${r.action === 'new' ? 'ok' : 'st'}">${esc(r.action === 'new' ? t('x.actNew') : (r.action === 'restore' ? t('x.actRestore') : t('x.actUpdate')))}</span>
+    </div>`).join('');
+  const errList = st.errors.slice(0, 60).map((e) => `<div class="row" style="cursor:default">
+      <span class="tag warn mono">${esc(t('x.row', { n: e.row }))}</span>
+      <div class="row-main"><div class="row-s" style="white-space:normal;color:var(--ink)">${esc(e.msg)}${e.code ? ' · ' + esc(e.code) : ''}${st.sheets.length > 1 ? ' · ' + esc(e.sheet) : ''}</div></div>
+    </div>`).join('');
+  return `
+  <div class="card pad" style="margin-bottom:12px">
+    <div class="kv"><div class="kv-k">${esc(t('x.file'))}</div><div class="kv-v mono">${esc(st.fileName)}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.sheetsUsed'))}</div><div class="kv-v">${st.sheets.map((s) => esc(s.name) + ' (' + s.rows + ')').join(' · ')}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.rowsInFile'))}</div><div class="kv-v mono">${st.total}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.new'))}</div><div class="kv-v mono">${st.newCount}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.updates'))}</div><div class="kv-v mono">${st.updCount}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.errors'))}</div><div class="kv-v mono" style="color:${st.errors.length ? 'var(--danger)' : 'var(--ok)'}">${st.errors.length}</div></div>
+  </div>
+  <div class="sec-title"><span>${esc(t('x.colsFound'))}</span></div>
+  <div class="card pad" style="line-height:2">${colChips(st.cols)}</div>
+  ${st.extraLabels.length ? `<div class="sec-title"><span>${esc(t('x.extraFound'))}</span></div>
+  <div class="card pad"><div style="line-height:2">${st.extraLabels.map((l) => `<span class="tag">${esc(l)}</span>`).join(' ')}</div>
+  <div class="hint" style="margin-top:8px">${esc(t('x.extraNote'))}</div></div>` : ''}
+  ${st.errors.length ? `<div class="sec-title"><span>${esc(t('x.errTitle'))}</span></div>
+    <div class="list">${errList}</div>
+    ${st.errors.length > 60 ? `<div class="hint" style="margin-top:6px">${esc(t('x.moreErr', { n: st.errors.length - 60 }))}</div>` : ''}
+    <div class="notice" style="margin-top:12px">${esc(t('x.errNote'))}</div>` : ''}
+  ${st.rows.length ? `<div class="sec-title"><span>${esc(t('x.preview'))}</span></div>
+    <div class="list">${preview}</div>
+    ${st.rows.length > 8 ? `<div class="hint" style="margin-top:6px">${esc(t('x.moreRows', { n: st.rows.length - 8 }))}</div>` : ''}` : ''}
+  <div style="display:flex;gap:10px;margin-top:16px">
+    <button class="btn ghost" data-act="import-cancel" style="flex:0 0 auto;min-width:110px">${esc(t('common.cancel'))}</button>
+    <button class="btn" data-act="import-run" ${st.rows.length ? '' : 'disabled'}>${esc(t('x.importN', { n: st.rows.length }))}</button>
+  </div>`;
+}
+
+function viewImportResult() {
+  const r = importResult;
+  const reasons = new Map();
+  r.errors.forEach((e) => reasons.set(e.msg.replace(/\(.*?\)/g, '').trim(), (reasons.get(e.msg.replace(/\(.*?\)/g, '').trim()) || 0) + 1));
+  return `
+  <div class="card pad" style="margin-bottom:12px;text-align:center">
+    <div style="font-size:34px;font-weight:700;color:var(--navy)">${r.added + r.updated}</div>
+    <div style="color:var(--ink-2);font-size:13px">${esc(t('x.doneTitle'))}</div>
+  </div>
+  <div class="card pad">
+    <div class="kv"><div class="kv-k">${esc(t('x.addedN'))}</div><div class="kv-v mono">${r.added}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.updatedN'))}</div><div class="kv-v mono">${r.updated}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.skippedN'))}</div><div class="kv-v mono" style="color:${r.errors.length ? 'var(--danger)' : 'var(--ok)'}">${r.errors.length}</div></div>
+  </div>
+  <div class="sec-title"><span>${esc(t('x.colsFound'))}</span></div>
+  <div class="card pad" style="line-height:2">${colChips(r.cols)}</div>
+  ${r.extraLabels.length ? `<div class="sec-title"><span>${esc(t('x.extraFound'))}</span></div>
+    <div class="card pad"><div style="line-height:2">${r.extraLabels.map((l) => `<span class="tag">${esc(l)}</span>`).join(' ')}</div>
+    <div class="hint" style="margin-top:8px">${esc(t('x.extraSaved'))}</div></div>` : ''}
+  ${r.errors.length ? `<div class="sec-title"><span>${esc(t('x.skippedWhy'))}</span></div>
+    <div class="card pad">${Array.from(reasons.entries()).map(([msg, n]) => `<div class="kv"><div class="kv-k" style="flex:1">${esc(msg)}</div><div class="kv-v mono" style="flex:0 0 auto">${n}</div></div>`).join('')}</div>
+    <div class="list" style="margin-top:10px">${r.errors.slice(0, 20).map((e) => `<div class="row" style="cursor:default">
+      <span class="tag warn mono">${esc(t('x.row', { n: e.row }))}</span>
+      <div class="row-main"><div class="row-s" style="white-space:normal;color:var(--ink)">${esc(e.msg)}${e.code ? ' · ' + esc(e.code) : ''}</div></div></div>`).join('')}</div>` : ''}
+  <div style="display:flex;gap:10px;margin-top:16px">
+    <button class="btn" data-act="import-done">${esc(t('common.close'))}</button>
+  </div>`;
+}
+
+async function runImport() {
+  if (!importState || !importState.rows.length) return;
+  const st = importState;
+  let added = 0, updated = 0;
+  const newCats = new Set();
+  for (const r of st.rows) {
+    const now = new Date().toISOString();
+    const data = Object.assign({}, r.data);
+    const existing = r.existingId ? ITEMS.get(r.existingId) : null;
+    if (existing) {
+      const merged = Object.assign({}, existing, { updatedAt: now, deleted: 0, deletedAt: null });
+      Object.keys(data).forEach((k) => {
+        if (k === 'status') { merged.status = data.status; return; }
+        if (data[k] !== '') merged[k] = data[k];
+      });
+      if (Object.keys(r.attrs || {}).length) merged.attrs = Object.assign({}, existing.attrs || {}, r.attrs);
+      await DB.putRec('items', merged);
+      updated++;
+    } else {
+      const rec = Object.assign({ id: uid(), photoIds: [], installPhotoIds: [], createdAt: now }, data, { updatedAt: now, deleted: 0, deletedAt: null, attrs: Object.assign({}, r.attrs || {}) });
+      await DB.putRec('items', rec);
+      added++;
+    }
+    if (data.category) newCats.add(data.category);
+  }
+  const existingCats = new Set(CATS.map((c) => c.name));
+  for (const c of newCats) {
+    if (!existingCats.has(c)) await DB.putRec('categories', { id: uid(), name: c, createdAt: new Date().toISOString() });
+  }
+  importResult = { added, updated, errors: st.errors, cols: st.cols, extraLabels: st.extraLabels };
+  importState = null;
+  await reload();
+  toast(t('x.done', { a: added, u: updated }));
+  render();
+}
+
+function downloadTemplate() {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  const ar = getLang() === 'ar';
+  const header = FIELD_DEFS.map((f) => (ar ? f.ar : f.en));
+  const ws = XLSX.utils.aoa_to_sheet([header]);
+  ws['!cols'] = header.map((h) => ({ wch: Math.max(14, String(h).length + 4) }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, ar ? 'الأصناف' : 'Items');
+  const guide = [
+    [ar ? 'دليل القالب' : 'Template guide'],
+    [''],
+    [ar ? 'الأعمدة المطلوبة: كود الصنف، اسم الصنف. الباقي اختياري.' : 'Required columns: Item code, Item name. Everything else is optional.'],
+    [ar ? 'الاستيراد بيقرأ العناوين عربي أو إنجليزي، وبيتعرف على الأعمدة حتى لو الاسم مختلف شوية أو فيه بادئة زي «كود الصنف:».' : 'Import reads Arabic or English headers, and recognizes columns even with small spelling differences or a prefix such as "Item code:".'],
+    [ar ? 'أي عمود مش معروف بيتحفظ كحقل إضافي على الصنف، مش بيترمي.' : 'Any unrecognized column is kept as an extra attribute on the item, never dropped.'],
+    [ar ? 'لو الكود موجود بالفعل، الصف بيحدّث الصنف بدل ما يضيف واحد جديد.' : 'If a code already exists, the row updates that item instead of adding a duplicate.'],
+    [ar ? 'الحالة: نشط أو موقوف.' : 'Status: active or inactive.']
+  ];
+  const ws2 = XLSX.utils.aoa_to_sheet(guide);
+  ws2['!cols'] = [{ wch: 100 }, { wch: 40 }];
+  XLSX.utils.book_append_sheet(wb, ws2, ar ? 'دليل' : 'Guide');
+  XLSX.writeFile(wb, 'FIC-template.xlsx');
+  toast(t('x.templateDone'));
+}
+
+function extraKeys() {
+  const keys = new Set();
+  alive().forEach((it) => Object.keys(it.attrs || {}).forEach((k) => keys.add(k)));
+  return Array.from(keys).sort();
+}
+
+function exportItems() {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  const ar = getLang() === 'ar';
+  const extras = extraKeys();
+  const header = FIELD_DEFS.map((f) => (ar ? f.ar : f.en)).concat(extras);
+  const rows = alive().slice().sort((a, b) => String(a.code).localeCompare(String(b.code)))
+    .map((it) => FIELD_DEFS.map((f) => {
+      if (f.key === 'status') return it.status === 'active' ? (ar ? 'نشط' : 'active') : (ar ? 'موقوف' : 'inactive');
+      return it[f.key] == null ? '' : it[f.key];
+    }).concat(extras.map((k) => (it.attrs && it.attrs[k]) || '')));
+  const ws = XLSX.utils.aoa_to_sheet([header].concat(rows));
+  ws['!cols'] = header.map((h) => ({ wch: Math.max(14, Math.min(40, String(h).length + 6)) }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, ar ? 'الأصناف' : 'Items');
+  XLSX.writeFile(wb, 'FIC-items-' + todayTag() + '.xlsx');
+  toast(t('x.exportDone', { n: rows.length }));
+}
+
+function exportBom(modelId) {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  const m = MODELS.get(modelId);
+  if (!m) return;
+  const ar = getLang() === 'ar';
+  const header = ar
+    ? ['المستوى', 'الكود', 'الاسم', 'الكمية', 'الوحدة', 'محطة التركيب', 'النوع']
+    : ['Level', 'Code', 'Name', 'Qty', 'UOM', 'Station', 'Type'];
+  const out = [header];
+  const walk = (parentId, depth) => {
+    childLines(modelId, parentId).forEach((l) => {
+      if (l.kind === 'group') {
+        out.push([depth + 1, '', l.label, '', '', '', ar ? 'مجموعة' : 'group']);
+        walk(l.id, depth + 1);
+      } else {
+        const it = ITEMS.get(l.itemId);
+        out.push([depth + 1, it ? it.code : '', it ? it.name : (ar ? 'صنف محذوف' : 'deleted item'), Number(l.qty) || 0, l.uom || '', l.station || '', ar ? 'صنف' : 'item']);
+      }
+    });
+  };
+  walk(null, 0);
+  const ws = XLSX.utils.aoa_to_sheet(out);
+  ws['!cols'] = [{ wch: 8 }, { wch: 16 }, { wch: 34 }, { wch: 10 }, { wch: 10 }, { wch: 18 }, { wch: 10 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, (m.code || 'BOM').slice(0, 28));
+  XLSX.writeFile(wb, 'BOM-' + (m.code || 'model') + '-' + todayTag() + '.xlsx');
+  toast(t('x.exportDone', { n: out.length - 1 }));
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.getAttribute('data-act');
+  const id = el.getAttribute('data-id');
+  if (act === 'go') { const to = el.getAttribute('data-to'); if (to === 'new') formState = null; go(to); }
+  else if (act === 'back') { if (history.length > 1) history.back(); else go('items'); }
+  else if (act === 'open') { go('item/' + id); }
+  else if (act === 'lang') { await setLanguage(getLang() === 'ar' ? 'en' : 'ar'); }
+  else if (act === 'setlang') { await setLanguage(el.getAttribute('data-v')); }
+  else if (act === 'status') {
+    const v = el.getAttribute('data-v');
+    if (v === 'deleted') { state.showDeleted = !state.showDeleted; }
+    else { state.status = v; state.showDeleted = false; }
+    state.limit = 40;
+    renderAppbar(); $('#view').innerHTML = viewItems(); hydratePhotos($('#view'));
+  }
+  else if (act === 'more') { state.limit += 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
+  else if (act === 'clearSearch') { state.q = ''; const s = $('#searchInput'); if (s) s.value = ''; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
+  else if (act === 'delete') {
+    showModal({ title: t('common.delete'), body: (ITEMS.get(id) || {}).name || '', actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.delete'), cls: 'danger', onClick: async () => {
+        const it = ITEMS.get(id); if (!it) return;
+        it.deleted = 1; it.deletedAt = new Date().toISOString(); it.updatedAt = it.deletedAt;
+        await DB.putRec('items', it); await reload(); toast(t('toast.deleted')); go('items');
+      } }
+    ] });
+  }
+  else if (act === 'restore') {
+    const it = ITEMS.get(id); if (!it) return;
+    it.deleted = 0; it.deletedAt = null; it.updatedAt = new Date().toISOString();
+    await DB.putRec('items', it); await reload(); toast(t('toast.restored')); render();
+  }
+  else if (act === 'delphoto') {
+    const itemId = el.getAttribute('data-item');
+    const it = ITEMS.get(itemId); if (!it) return;
+    showModal({ title: t('common.delete'), body: '', actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.delete'), cls: 'danger', onClick: async () => {
+        await DB.delRec('photos', id); urlCache.delete(id);
+        it.photoIds = (it.photoIds || []).filter((p) => p !== id);
+        it.installPhotoIds = (it.installPhotoIds || []).filter((p) => p !== id);
+        it.updatedAt = new Date().toISOString();
+        await DB.putRec('items', it); await reload(); toast(t('toast.photoDeleted')); render();
+      } }
+    ] });
+  }
+  else if (act === 'addphoto') { const kind = el.getAttribute('data-kind'); const inp = $('#photoInput' + (kind === 'install' ? 'Install' : 'Item')); if (inp) inp.click(); }
+  else if (act === 'rmphoto') { syncFormToState(); formState.removed.push(id); $('#view').innerHTML = viewForm(); hydratePhotos($('#view')); }
+  else if (act === 'rmpending') {
+    const p = formState.newPhotos.find((x) => x.tmpId === id);
+    if (p) { URL.revokeObjectURL(p.url); formState.newPhotos = formState.newPhotos.filter((x) => x.tmpId !== id); }
+    syncFormToState();
+    $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
+  }
+  else if (act === 'export') { await exportBackup(); }
+  else if (act === 'import') { $('#importInput').click(); }
+  else if (act === 'install') {
+    if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; }
+    else showModal({ title: t('app.title'), body: 'iPhone (Safari): زر المشاركة ← إضافة إلى الشاشة الرئيسية.\nAndroid (Chrome): ⋮ ← تثبيت التطبيق.', actions: [{ label: t('common.close'), cls: '' }] });
+  }
+  else if (act === 'wipe') {
+    showModal({ title: t('set.wipe'), body: t('set.wipeBody'), actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.delete'), cls: 'danger', onClick: async () => {
+        await DB.clearStore('items'); await DB.clearStore('photos'); await DB.clearStore('categories'); await DB.clearStore('meta');
+        await DB.clearStore('models'); await DB.clearStore('bom'); BOM.clear();
+        await DB.setMeta('seeded', 1); urlCache.clear(); await reload(); toast(t('set.wiped')); go('dashboard');
+      } }
+    ] });
+  }
+  else if (act === 'addcat') {
+    showModal({ title: t('cat.add'), input: { label: t('cat.name'), ph: 'كهرباء', value: '' }, actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.save'), cls: '', onClick: async (val) => {
+        const name = (val || '').trim(); if (!name) return;
+        await DB.putRec('categories', { id: uid(), name, createdAt: new Date().toISOString() });
+        await reload(); toast(t('cat.added')); render();
+      } }
+    ] });
+  }
+  else if (act === 'excel-import') { const inp = $('#excelInput'); if (inp) inp.click(); else { go('settings'); setTimeout(() => { const i2 = $('#excelInput'); if (i2) i2.click(); }, 150); } }
+  else if (act === 'excel-template') { downloadTemplate(); }
+  else if (act === 'excel-export') { exportItems(); }
+  else if (act === 'exportbom') { exportBom(el.getAttribute('data-id') || state.busId); }
+  else if (act === 'import-run') { await runImport(); }
+  else if (act === 'import-cancel') { importState = null; importResult = null; go('settings'); }
+  else if (act === 'import-done') { importResult = null; go('items'); }
+  else if (act === 'gobus') { go('bus/' + el.getAttribute('data-id')); }
+  else if (act === 'addmodel') { openModelSheet({}); }
+  else if (act === 'editmodel') { openModelSheet({ model: MODELS.get(el.getAttribute('data-id')) }); }
+  else if (act === 'delmodel') {
+    const m = MODELS.get(el.getAttribute('data-id'));
+    if (!m) return;
+    showModal({ title: t('buses.deleteModel'), body: t('buses.deleteBody'), actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.delete'), cls: 'danger', onClick: async () => {
+        const lines = await loadBom(m.id);
+        for (const l of lines) await DB.delRec('bom', l.id);
+        await DB.delRec('models', m.id);
+        MODELS.delete(m.id); BOM.delete(m.id);
+        toast(t('toast.deleted')); go('buses');
+      } }
+    ] });
+  }
+  else if (act === 'toggle') {
+    const gid = el.getAttribute('data-id');
+    if (state.collapsed.has(gid)) state.collapsed.delete(gid); else state.collapsed.add(gid);
+    render();
+  }
+  else if (act === 'addline') { openLineSheet({ modelId: state.busId, parentId: el.getAttribute('data-parent') || null, kind: 'item' }); }
+  else if (act === 'addgroup') { openLineSheet({ modelId: state.busId, parentId: el.getAttribute('data-parent') || null, kind: 'group' }); }
+  else if (act === 'editline') {
+    const lid = el.getAttribute('data-id');
+    const l = bomLines(state.busId).find((x) => x.id === lid);
+    if (l) openLineSheet({ modelId: state.busId, line: l, kind: l.kind });
+  }
+  else if (act === 'gocat') { state.fCat = el.getAttribute('data-cat'); state.showDeleted = false; state.status = 'all'; state.limit = 40; go('items'); }
+});
+
+document.addEventListener('input', (e) => {
+  const el = e.target.closest('[data-act="search"]');
+  if (!el) return;
+  state.q = el.value;
+  state.limit = 40;
+  const area = $('#listArea');
+  if (area) { area.innerHTML = listHTML(); hydratePhotos(area); }
+});
+document.addEventListener('change', (e) => {
+  const t2 = e.target;
+  if ((t2.id === 'photoInputItem' || t2.id === 'photoInputInstall') && t2.files && t2.files.length) {
+    const kind = t2.getAttribute('data-kind') || 'item';
+    const files = Array.from(t2.files);
+    t2.value = '';
+    (async () => {
+      syncFormToState();
+      for (const f of files) {
+        try {
+          const blob = await compressImage(f);
+          formState.newPhotos.push({ tmpId: uid(), kind, blob, url: URL.createObjectURL(blob) });
+        } catch (err) { toast('image error'); }
+      }
+      $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
+      toast(t('toast.photoAdded'));
+    })();
+  }
+  if (t2.id === 'importInput' && t2.files && t2.files[0]) { importBackup(t2.files[0]); t2.value = ''; }
+  if (t2.id === 'excelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleExcelFile(f); }
+  if (t2.matches('[data-act="fcat"]')) { state.fCat = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
+  if (t2.matches('[data-act="fstation"]')) { state.fStation = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
+});
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'itemForm') return;
+  e.preventDefault();
+  await saveItem();
+});
+
+async function setLanguage(l) {
+  setLang(l);
+  localStorage.setItem('fic.lang', l);
+  renderShell();
+  render();
+  if (state.view === 'settings') fillStorage();
+}
+
+/* ---------- boot ---------- */
+async function boot() {
+  setLang(localStorage.getItem('fic.lang') || 'ar');
+  await DB.openDB();
+  await seedIfEmpty();
+  await seedBuses();
+  await reload();
+  renderShell();
+  window.addEventListener('hashchange', route);
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
+  route();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+boot().catch((err) => {
+  appEl.innerHTML = '<div class="boot"><div class="boot-logo">!</div><div class="boot-txt">' + esc(String(err && err.message || err)) + '</div></div>';
+});
