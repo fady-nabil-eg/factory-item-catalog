@@ -6,8 +6,8 @@ const appEl = document.getElementById('app');
 const modalRoot = document.getElementById('modal-root');
 
 const state = {
-  view: 'dashboard', id: null, busId: null,
-  q: '', fCat: '', fStation: '', status: 'all', showDeleted: false, limit: 40,
+  view: 'dashboard', id: null, productId: null,
+  q: '', pq: '', fCat: '', fStation: '', status: 'all', showDeleted: false, limit: 40,
   collapsed: new Set()
 };
 let ITEMS = new Map();
@@ -101,7 +101,8 @@ const ICONS = {
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>',
   chev: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>',
-  bus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="13" rx="2.2"/><path d="M3.5 10.5h17M8 3.5v7M16 3.5v7M7 20.5v-4M17 20.5v-4"/></svg>',
+  product: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2 20.5 7.6v8.8L12 20.8 3.5 16.4V7.6Z"/><path d="M3.5 7.6 12 12l8.5-4.4M12 12v8.8"/></svg>',
+  excel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h9l5 5v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/><path d="M14 4v5h5M8.5 12l4 5M12.5 12l-4 5"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/></svg>',
   chevDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
@@ -120,7 +121,7 @@ function renderShell() {
 function renderAppbar() {
   const bar = $('#appbar');
   if (!bar) return;
-  const tabOf = { dashboard: 'dashboard', items: 'items', item: 'items', edit: 'items', new: 'add', categories: 'categories', settings: 'backup', buses: 'buses', bus: 'buses', import: 'backup' }[state.view] || 'dashboard';
+  const tabOf = { dashboard: 'dashboard', items: 'items', item: 'items', edit: 'items', new: 'add', categories: 'categories', settings: 'backup', products: 'products', product: 'products', import: 'backup' }[state.view] || 'dashboard';
   let title = t('app.title');
   let sub = t('app.sub');
   let back = '';
@@ -132,9 +133,9 @@ function renderAppbar() {
   else if (state.view === 'edit') { title = t('form.edit'); sub = (ITEMS.get(state.id) || {}).code || ''; back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
   else if (state.view === 'categories') { title = t('cat.title'); sub = t('items.count', { n: catOptions().length }); }
   else if (state.view === 'settings') { title = t('set.title'); sub = t('app.sub'); }
-  else if (state.view === 'buses') { title = t('buses.title'); sub = t('buses.count', { n: MODELS.size }); }
+  else if (state.view === 'products') { title = t('products.title'); sub = t('products.count', { n: MODELS.size }); }
   else if (state.view === 'import') { title = t('x.title'); sub = importState ? importState.fileName : t('x.sub'); back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
-  else if (state.view === 'bus') { const m = MODELS.get(state.busId); title = m ? m.name : t('buses.title'); sub = m ? m.code : ''; back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'product') { const m = MODELS.get(state.productId); title = m ? (m.name || m.code) : t('products.title'); sub = m ? (m.code || '') : ''; back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
   action = `<button class="icon-btn" data-act="lang">${getLang() === 'ar' ? 'EN' : 'ع'}</button>`;
   bar.innerHTML = `<div class="appbar-row">${back}<div style="flex:1;min-width:0"><div class="appbar-title">${esc(title)}</div><div class="appbar-sub">${esc(sub)}</div></div>${action}</div>`;
 
@@ -144,7 +145,7 @@ function renderAppbar() {
     ['dashboard', 'dash', t('nav.dashboard')],
     ['items', 'items', t('nav.items')],
     ['new', 'add', t('nav.add')],
-    ['buses', 'bus', t('nav.buses')],
+    ['products', 'product', t('nav.products')],
     ['categories', 'cats', t('nav.categories')],
     ['settings', 'backup', t('nav.backup')]
   ].map(([key, icon, label]) => {
@@ -166,8 +167,8 @@ function render() {
   else if (state.view === 'new' || state.view === 'edit') v.innerHTML = viewForm();
   else if (state.view === 'categories') v.innerHTML = viewCategories();
   else if (state.view === 'settings') v.innerHTML = viewSettings();
-  else if (state.view === 'buses') v.innerHTML = viewBuses();
-  else if (state.view === 'bus') v.innerHTML = viewBus(state.busId);
+  else if (state.view === 'products') v.innerHTML = viewProducts();
+  else if (state.view === 'product') v.innerHTML = viewProduct(state.productId);
   else if (state.view === 'import') v.innerHTML = viewImport();
   hydratePhotos(v);
   if (state.view === 'items') { const s = $('#searchInput'); if (s && state.q) { s.value = state.q; } }
@@ -211,7 +212,7 @@ function viewDashboard() {
       ${statCard(t('dash.subcats'), subcats)}
       ${statCard(t('dash.photos'), withPhotos)}
       ${statCard(t('dash.missing'), missing, missing ? 'warn' : '')}
-      ${statCard(t('dash.buses'), MODELS.size)}
+      ${statCard(t('dash.products'), MODELS.size)}
     </div>
     ${SEEDED ? `<div class="notice info" style="margin-top:14px">${esc(t('dash.seedNote'))}</div>` : ''}
     <div class="sec-title"><span>${esc(t('dash.recentAdd'))}</span><button class="link" data-act="go" data-to="items">${esc(t('common.all'))}</button></div>
@@ -271,6 +272,14 @@ function viewItems() {
   <div id="listArea">${listHTML()}</div>`;
 }
 
+function itemLabel(it) {
+  if (!it) return '—';
+  return String(it.name || '').trim() || String(it.code || '').trim() || '—';
+}
+function kvE(k, v) {
+  const empty = v == null || String(v).trim() === '';
+  return `<div class="kv"><div class="kv-k">${esc(k)}</div><div class="kv-v${empty ? ' empty' : ''}">${empty ? `<span class="empty-chip">${esc(t('empty.notEntered'))}</span>` : esc(String(v))}</div></div>`;
+}
 function kv(k, v) {
   if (!v) return '';
   return `<div class="kv"><div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div></div>`;
@@ -279,54 +288,46 @@ function viewItem(id) {
   const it = ITEMS.get(id);
   if (!it) return `<div class="empty"><div class="big">${esc(t('items.empty'))}</div></div>`;
   const hero = (it.photoIds || [])[0];
-  const heroHTML = hero ? `<div class="detail-hero" data-photo="${esc(hero)}"></div>` : `<div class="detail-hero">${esc(it.name.slice(0, 2))}</div>`;
+  const heroHTML = hero ? `<div class="detail-hero" data-photo="${esc(hero)}"></div>` : `<div class="detail-hero">${esc(itemLabel(it).slice(0, 2))}</div>`;
   const photos = (it.photoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delphoto" data-id="${esc(p)}" data-item="${esc(it.id)}">×</button></figure>`).join('');
   const inst = (it.installPhotoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delphoto" data-id="${esc(p)}" data-item="${esc(it.id)}">×</button></figure>`).join('');
+  const sections = [
+    ['detail.basic', [
+      [t('f.description'), it.description], [t('f.type'), it.type], [t('f.uom'), it.uom],
+      [t('f.created'), it.createdAt ? fmtDate(it.createdAt) : ''], [t('f.updated'), it.updatedAt ? fmtDate(it.updatedAt) : '']
+    ]],
+    ['detail.tech', [
+      [t('f.specs'), it.specs], [t('f.material'), it.material], [t('f.dimensions'), it.dimensions],
+      [t('f.weight'), it.weight], [t('f.modelNo'), it.modelNo], [t('f.partNo'), it.partNo],
+      [t('f.manufacturer'), it.manufacturer], [t('f.brand'), it.brand], [t('f.supplier'), it.supplier],
+      [t('f.countryOfOrigin'), it.countryOfOrigin]
+    ]],
+    ['detail.factory', [
+      [t('f.department'), it.department], [t('f.machine'), it.machine], [t('f.station'), it.station],
+      [t('f.storageLocation'), it.storageLocation], [t('f.remarks'), it.remarks]
+    ]]
+  ];
+  const isBlank = (v) => String(v == null ? '' : v).trim() === '';
+  const missing = sections.reduce((n, [, rows]) => n + rows.filter(([, v]) => isBlank(v)).length, 0);
   return `
   ${it.deleted ? `<div class="notice">${esc(t('detail.deletedNotice'))}</div>` : ''}
   <div class="detail-head">
     ${heroHTML}
     <div class="detail-head-body">
-      <h2 class="detail-name">${esc(it.name)}</h2>
-      <div class="detail-code mono">${esc(it.code)}${it.altName ? ' · ' + esc(it.altName) : ''}</div>
+      <h2 class="detail-name">${esc(itemLabel(it))}</h2>
+      <div class="detail-code mono">${esc(it.code || '—')}${it.altName ? ' · ' + esc(it.altName) : ''}</div>
       <div class="detail-tags">
         <span class="tag ${it.deleted ? 'off' : (it.status === 'active' ? 'ok' : 'warn')}">${esc(it.deleted ? t('items.deletedTag') : (it.status === 'active' ? t('items.active') : t('items.inactive')))}</span>
-        ${it.category ? `<span class="tag">${esc(it.category)}${it.subcategory ? ' › ' + esc(it.subcategory) : ''}</span>` : ''}
+        ${it.category ? `<span class="tag">${esc(it.category)}${it.subcategory ? ' › ' + esc(it.subcategory) : ''}</span>` : `<span class="tag off">${esc(t('empty.notEntered'))}</span>`}
         ${it.station ? `<span class="tag st">${esc(it.station)}</span>` : ''}
       </div>
     </div>
   </div>
-  <div class="sec-title"><span>${esc(t('detail.basic'))}</span></div>
-  <div class="card pad">
-    ${kv(t('f.description'), it.description)}
-    ${kv(t('f.type'), it.type)}
-    ${kv(t('f.uom'), it.uom)}
-    ${kv(t('f.created'), fmtDate(it.createdAt))}
-    ${kv(t('f.updated'), fmtDate(it.updatedAt))}
-  </div>
-  <div class="sec-title"><span>${esc(t('detail.tech'))}</span></div>
-  <div class="card pad">
-    ${kv(t('f.specs'), it.specs)}
-    ${kv(t('f.material'), it.material)}
-    ${kv(t('f.dimensions'), it.dimensions)}
-    ${kv(t('f.weight'), it.weight)}
-    ${kv(t('f.modelNo'), it.modelNo)}
-    ${kv(t('f.partNo'), it.partNo)}
-    ${kv(t('f.manufacturer'), it.manufacturer)}
-    ${kv(t('f.brand'), it.brand)}
-    ${kv(t('f.supplier'), it.supplier)}
-    ${kv(t('f.countryOfOrigin'), it.countryOfOrigin)}
-  </div>
-  <div class="sec-title"><span>${esc(t('detail.factory'))}</span></div>
-  <div class="card pad">
-    ${kv(t('f.department'), it.department)}
-    ${kv(t('f.machine'), it.machine)}
-    ${kv(t('f.station'), it.station)}
-    ${kv(t('f.storageLocation'), it.storageLocation)}
-    ${kv(t('f.remarks'), it.remarks)}
-  </div>
+  ${missing ? `<div class="notice info">${esc(t('empty.note'))} · ${esc(t('empty.count', { n: missing }))}</div>` : ''}
+  ${sections.map(([titleKey, rows]) => `<div class="sec-title"><span>${esc(t(titleKey))}</span></div>
+  <div class="card pad">${rows.map(([k, v]) => kvE(k, v)).join('')}</div>`).join('')}
   ${it.attrs && Object.keys(it.attrs).length ? `<div class="sec-title"><span>${esc(t('x.attrs'))}</span></div>
-  <div class="card pad">${Object.entries(it.attrs).map(([k, v]) => kv(k, String(v))).join('')}</div>` : ''}
+  <div class="card pad">${Object.entries(it.attrs).map(([k, v]) => kvE(k, String(v))).join('')}</div>` : ''}
   <div class="sec-title"><span>${esc(t('detail.photos'))}</span></div>
   <div class="photo-grid">${photos || `<div class="photo-grid-empty" style="grid-column:span 3;color:var(--ink-3);font-size:13px">${esc(t('detail.noPhotos'))}</div>`}</div>
   <div class="sec-title"><span>${esc(t('detail.install'))}</span></div>
@@ -702,20 +703,20 @@ async function route() {
   else if (seg === 'new') { state.view = 'new'; formState = null; }
   else if (seg === 'items') { state.view = 'items'; }
   else if (seg === 'categories') { state.view = 'categories'; }
-  else if (seg === 'buses') { state.view = 'buses'; }
+  else if (seg === 'products' || seg === 'buses') { state.view = 'products'; }
   else if (seg === 'import') { state.view = 'import'; }
-  else if (seg === 'bus') { state.view = 'bus'; state.busId = decodeURIComponent(parts[1] || ''); }
+  else if (seg === 'product' || seg === 'bus') { state.view = 'product'; state.productId = decodeURIComponent(parts[1] || ''); }
   else if (seg === 'settings') { state.view = 'settings'; }
   else { state.view = 'dashboard'; }
-  if (state.view === 'buses') { await loadAllBom(); }
-  if (state.view === 'bus' && state.busId) { await loadBom(state.busId); }
+  if (state.view === 'products') { await loadAllBom(); }
+  if (state.view === 'product' && state.productId) { await loadBom(state.productId); }
   render();
   if (state.view === 'settings') fillStorage();
   if (state.view === 'item') fillUsedIn(state.id);
   window.scrollTo(0, 0);
 }
 
-/* ---------- buses & BOM ---------- */
+/* ---------- products & BOM ---------- */
 async function loadBom(modelId) {
   const db = await DB.openDB();
   const lines = await new Promise((res, rej) => {
@@ -757,25 +758,62 @@ function nextSort(modelId, parentId) {
   return kids.length ? Math.max(...kids.map((k) => k.sort || 0)) + 1 : 1;
 }
 
-function viewBuses() {
-  const models = Array.from(MODELS.values()).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ar'));
-  if (!models.length) {
-    return `<div class="empty"><div class="big">${esc(t('buses.empty'))}</div><div class="sub">${esc(t('buses.emptySub'))}</div>
-      <div style="margin-top:16px"><button class="btn" data-act="addmodel" style="max-width:240px;margin:0 auto">${ICONS.plus}<span>${esc(t('buses.add'))}</span></button></div></div>`;
-  }
-  const rows = models.map((m) => {
-    const st = bomStats(m.id);
-    return `<div class="row" data-act="gobus" data-id="${esc(m.id)}">
-      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.bus}</div>
+function productRow(m) {
+  const st = bomStats(m.id);
+  return `<div class="row" data-act="goproduct" data-id="${esc(m.id)}">
+      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.product}</div>
       <div class="row-main">
-        <div class="row-t">${esc(m.name)}</div>
-        <div class="row-s mono">${esc(m.code)} · ${esc(t('buses.itemsCount', { n: st.items }))} · ${esc(t('buses.linesCount', { n: st.lines }))}</div>
+        <div class="row-t">${esc(m.name || m.code || '—')}</div>
+        <div class="row-s mono">${esc(m.code || '—')} · ${esc(t('products.itemsCount', { n: st.items }))} · ${esc(t('products.linesCount', { n: st.lines }))}</div>
       </div>
       <div class="row-end">${ICONS.chev}</div>
     </div>`;
-  }).join('');
-  return `<div class="list">${rows}</div>
-    <div style="margin-top:14px"><button class="btn ghost" data-act="addmodel">${esc(t('buses.add'))}</button></div>`;
+}
+
+function itemProductCount(itemId) {
+  let n = 0;
+  BOM.forEach((lines) => { if (lines.some((l) => l.kind === 'item' && l.itemId === itemId)) n++; });
+  return n;
+}
+
+function prodItemRow(it) {
+  const n = itemProductCount(it.id);
+  const tag = n ? `<span class="tag st">${esc(t('products.inN', { n }))}</span>` : `<span class="tag off">${esc(t('products.notInAny'))}</span>`;
+  return `<div class="row" data-act="open" data-id="${esc(it.id)}">
+      <div class="thumb">${esc(itemLabel(it).slice(0, 2))}</div>
+      <div class="row-main"><div class="row-t">${esc(itemLabel(it))}</div>
+        <div class="row-s mono">${esc(it.code || '—')}${it.station ? ' · ' + esc(it.station) : ''}</div></div>
+      <div class="row-end">${tag}${ICONS.chev}</div>
+    </div>`;
+}
+
+function prodListHTML() {
+  const q = normalize(state.pq);
+  const toks = q.split(' ').filter(Boolean);
+  const models = Array.from(MODELS.values()).sort((a, b) => String(a.name || a.code || '').localeCompare(String(b.name || b.code || ''), 'ar'));
+  const shown = q ? models.filter((m) => { const k = normalize([m.code, m.name, m.customer, m.notes].join(' ')); return toks.every((tk) => k.includes(tk)); }) : models;
+  const items = q ? alive().filter((it) => { const k = searchKey(it); return toks.every((tk) => k.includes(tk)); }).slice(0, 15) : [];
+  let html = '';
+  if (shown.length) html += `<div class="list">${shown.map(productRow).join('')}</div>`;
+  if (q) {
+    html += `<div class="sec-title"><span>${esc(t('products.itemsRef'))}</span></div>`;
+    html += items.length ? `<div class="list">${items.map(prodItemRow).join('')}</div>`
+      : `<div class="hint" style="padding:0 4px">${esc(t('products.itemsRefNone'))}</div>`;
+    if (!shown.length && !items.length) html += `<div class="hint" style="margin-top:10px;padding:0 4px">${esc(t('products.itemsRefHint'))}</div>`;
+  } else if (!models.length) {
+    html = `<div class="empty"><div class="big">${esc(t('products.empty'))}</div><div class="sub">${esc(t('products.emptySub'))}</div>
+      <div style="margin-top:16px"><button class="btn" data-act="addproduct" style="max-width:240px;margin:0 auto">${ICONS.plus}<span>${esc(t('products.add'))}</span></button></div></div>`;
+  }
+  return html;
+}
+
+function viewProducts() {
+  return `
+  <div class="searchbar">
+    <div class="search">${ICONS.search}<input id="prodSearch" type="search" inputmode="search" autocomplete="off" placeholder="${esc(t('products.search'))}" value="${esc(state.pq)}" data-act="psearch"><button class="clear" data-act="clearProdSearch" aria-label="clear">×</button></div>
+  </div>
+  <div id="prodArea">${prodListHTML()}</div>
+  <div style="margin-top:14px"><button class="btn ghost" data-act="addproduct">${esc(t('products.add'))}</button></div>`;
 }
 
 function bomRowHTML(modelId, line, depth) {
@@ -787,7 +825,7 @@ function bomRowHTML(modelId, line, depth) {
         <span class="tw">${open ? ICONS.chevDown : ICONS.chev}</span>
         <div class="bom-main">
           <div class="bom-t">${esc(line.label || '—')}</div>
-          <div class="bom-s">${esc(t('buses.linesCount', { n: kids.length }))}</div>
+          <div class="bom-s">${esc(t('products.linesCount', { n: kids.length }))}</div>
         </div>
         <div class="bom-act">
           <button class="icon-sq" data-act="addline" data-parent="${esc(line.id)}" title="${esc(t('bom.addItem'))}">${ICONS.plus}</button>
@@ -798,7 +836,7 @@ function bomRowHTML(modelId, line, depth) {
   }
   const it = ITEMS.get(line.itemId);
   const gone = !it || it.deleted;
-  const name = it ? it.name : '—';
+  const name = itemLabel(it);
   const code = it ? it.code : '';
   const station = line.station || (it ? it.station : '');
   const first = it && it.photoIds && it.photoIds[0];
@@ -808,38 +846,48 @@ function bomRowHTML(modelId, line, depth) {
       ${thumb}
       <div class="bom-main">
         <div class="bom-t">${esc(name)}${gone ? ` <span class="tag off">${esc(t('bom.deletedItem'))}</span>` : ''}</div>
-        <div class="bom-s mono">${esc(code)}${station ? ' · ' + esc(station) : ''}</div>
+        <div class="bom-s mono">${esc(code || '—')}${station ? ' · ' + esc(station) : ''}</div>
       </div>
       <span class="qty">${esc(String(line.qty))} ${esc(line.uom || '')}</span>
       <button class="icon-sq" data-act="editline" data-id="${esc(line.id)}">${ICONS.pencil}</button>
     </div>`;
 }
 
-function viewBus(modelId) {
+function viewProduct(modelId) {
   const m = MODELS.get(modelId);
-  if (!m) return `<div class="empty"><div class="big">${esc(t('buses.empty'))}</div></div>`;
+  if (!m) return `<div class="empty"><div class="big">${esc(t('products.empty'))}</div></div>`;
   const st = bomStats(modelId);
+  const uniq = new Set(bomLines(modelId).filter((l) => l.kind === 'item' && l.itemId).map((l) => l.itemId)).size;
   const roots = childLines(modelId, null);
   const tree = roots.length ? roots.map((l) => bomRowHTML(modelId, l, 0)).join('')
     : `<div class="empty"><div class="big">${esc(t('bom.empty'))}</div><div class="sub">${esc(t('bom.emptySub'))}</div></div>`;
   return `
   <div class="card pad" style="margin-bottom:12px">
-    <div class="kv"><div class="kv-k">${esc(t('buses.code'))}</div><div class="kv-v mono">${esc(m.code)}</div></div>
-    <div class="kv"><div class="kv-k">${esc(t('buses.itemsCount', { n: st.items }))}</div><div class="kv-v mono">${esc(t('buses.linesCount', { n: st.lines }))} · ${esc(t('buses.groupsCount', { n: st.groups }))}</div></div>
+    ${kvE(t('products.code'), m.code)}
+    ${kvE(t('products.name'), m.name)}
+    ${kvE(t('products.customer'), m.customer)}
+    ${kvE(t('products.notes'), m.notes)}
     <div class="kv"><div class="kv-k">${esc(t('bom.totalQty'))}</div><div class="kv-v mono">${st.qty}</div></div>
-    ${m.notes ? `<div class="kv"><div class="kv-k">${esc(t('buses.notes'))}</div><div class="kv-v">${esc(m.notes)}</div></div>` : ''}
+    <div class="kv"><div class="kv-k">${esc(t('products.itemsCount', { n: st.items }))}</div><div class="kv-v mono">${esc(t('products.unique', { n: uniq }))} · ${esc(t('products.linesCount', { n: st.lines }))} · ${esc(t('products.groupsCount', { n: st.groups }))}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('products.updated'))}</div><div class="kv-v">${esc(fmtDate(m.updatedAt))}</div></div>
   </div>
   <div class="sec-title"><span>${esc(t('bom.title'))}</span></div>
   <div class="list">${tree}</div>
-  <div style="display:flex;gap:10px;margin-top:12px">
+  <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
     <button class="btn" data-act="addline">${ICONS.plus}<span>${esc(t('bom.addItem'))}</span></button>
     <button class="btn ghost" data-act="addgroup">${esc(t('bom.addGroup'))}</button>
   </div>
+  <div class="card pad" style="margin-top:12px">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><span style="width:18px;height:18px;display:inline-flex;color:var(--navy-2)">${ICONS.excel}</span><b style="font-size:14px">${esc(t('bom.importBom'))}</b></div>
+    <div class="hint" style="margin-bottom:10px">${esc(t('bom.importBomHint'))}</div>
+    <button class="btn ghost block" data-act="bomimport">${esc(t('bom.importBom'))}</button>
+    <input type="file" id="bomExcelInput" accept=".xlsx,.xls,.csv" hidden>
+  </div>
   <div class="sep"></div>
-  <div style="display:flex;gap:10px">
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
     <button class="btn ghost" data-act="exportbom" data-id="${esc(m.id)}">${esc(t('x.exportBom'))}</button>
-    <button class="btn ghost" data-act="editmodel" data-id="${esc(m.id)}">${esc(t('common.edit'))}</button>
-    <button class="btn danger" data-act="delmodel" data-id="${esc(m.id)}">${esc(t('common.delete'))}</button>
+    <button class="btn ghost" data-act="editproduct" data-id="${esc(m.id)}">${esc(t('common.edit'))}</button>
+    <button class="btn danger" data-act="delproduct" data-id="${esc(m.id)}">${esc(t('common.delete'))}</button>
   </div>`;
 }
 
@@ -857,31 +905,35 @@ async function deleteLineTree(modelId, lineId) {
   await loadBom(modelId);
 }
 
-function openModelSheet(opts) {
+function openProductSheet(opts) {
   const model = opts && opts.model ? opts.model : null;
-  const m = model || { id: uid(), code: '', name: '', notes: '' };
+  const m = model || { id: uid(), code: '', name: '', customer: '', notes: '' };
   const close = () => { modalRoot.innerHTML = ''; };
   modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
-    <h3>${esc(model ? t('buses.edit') : t('buses.add'))}</h3>
-    <div class="field"><label>${esc(t('buses.code'))}</label><input id="mCode" value="${esc(m.code || '')}" placeholder="GB-1200" autocomplete="off"></div>
-    <div class="field"><label>${esc(t('buses.name'))}</label><input id="mName" value="${esc(m.name || '')}" placeholder="أتوبيس GB 1200" autocomplete="off"></div>
-    <div class="field"><label>${esc(t('buses.notes'))} <span class="en">${esc(t('common.optional'))}</span></label><textarea id="mNotes">${esc(m.notes || '')}</textarea></div>
-    <div class="modal-actions">
+    <h3>${esc(model ? t('products.edit') : t('products.add'))}</h3>
+    <div class="field"><label>${esc(t('products.code'))}</label><input id="mCode" value="${esc(m.code || '')}" placeholder="GB-1200" autocomplete="off"></div>
+    <div class="field"><label>${esc(t('products.name'))} <span class="en">${esc(t('common.optional'))}</span></label><input id="mName" value="${esc(m.name || '')}" placeholder="أتوبيس GB 1200" autocomplete="off"></div>
+    <div class="field"><label>${esc(t('products.customer'))} <span class="en">${esc(t('common.optional'))}</span></label><input id="mCust" value="${esc(m.customer || '')}" autocomplete="off"></div>
+    <div class="field"><label>${esc(t('products.notes'))} <span class="en">${esc(t('common.optional'))}</span></label><textarea id="mNotes">${esc(m.notes || '')}</textarea></div>
+    <div class="hint">${esc(t('empty.note'))}</div>
+    <div class="modal-actions" style="margin-top:14px">
       <button class="btn ghost" data-sheet="cancel">${esc(t('common.cancel'))}</button>
       <button class="btn" data-sheet="save">${esc(t('common.save'))}</button>
     </div></div></div>`;
   $('[data-sheet="cancel"]').onclick = close;
   $('[data-sheet="save"]').onclick = async () => {
     const code = $('#mCode').value.trim();
-    const name = $('#mName').value.trim();
-    if (!code || !name) { toast(t('form.fix')); return; }
+    if (!code) { toast(t('form.fix')); return; }
     const now = new Date().toISOString();
-    const rec = Object.assign({}, m, { code, name, notes: $('#mNotes').value.trim(), createdAt: m.createdAt || now, updatedAt: now, deleted: 0 });
+    const rec = Object.assign({}, m, {
+      code, name: $('#mName').value.trim(), customer: $('#mCust').value.trim(), notes: $('#mNotes').value.trim(),
+      createdAt: m.createdAt || now, updatedAt: now, deleted: 0
+    });
     await DB.putRec('models', rec);
     MODELS.set(rec.id, rec);
     close();
     toast(t('form.saved'));
-    if (!model) { state.collapsed = new Set(); go('bus/' + rec.id); } else { await loadAllBom(); render(); }
+    if (!model) { state.collapsed = new Set(); state.pq = ''; go('product/' + rec.id); } else { await loadAllBom(); render(); }
   };
 }
 
@@ -986,7 +1038,7 @@ function openLineSheet(opts) {
         <div class="row-t">${esc(it.name)}</div>
         <div class="row-s mono">${esc(it.code)}${it.station ? ' · ' + esc(it.station) : ''}</div>
       </div>
-      <div class="field"><label>${esc(t('bom.qty'))} <span class="en">per bus</span></label><input id="lQty" type="number" inputmode="decimal" min="0" step="any" value="${esc(draft.qty)}"></div>
+      <div class="field"><label>${esc(t('bom.qty'))} <span class="en">${esc(t('bom.qtyUnit'))}</span></label><input id="lQty" type="number" inputmode="decimal" min="0" step="any" value="${esc(draft.qty)}"></div>
       <div class="field-row">
         <div class="field"><label>${esc(t('bom.uom'))}</label><input id="lUom" value="${esc(draft.uom)}" list="uomList" autocomplete="off"><datalist id="uomList">${uoms.map((u) => `<option value="${esc(u)}"></option>`).join('')}</datalist></div>
         <div class="field"><label>${esc(t('bom.station'))}</label><input id="lStation" value="${esc(draft.station)}" list="stList" autocomplete="off"><datalist id="stList">${stations.map((x) => `<option value="${esc(x)}"></option>`).join('')}</datalist></div>
@@ -1047,8 +1099,8 @@ async function fillUsedIn(itemId) {
   el.innerHTML = Array.from(byModel.entries()).map(([mid, qty]) => {
     const m = MODELS.get(mid);
     if (!m) return '';
-    return `<div class="row" data-act="gobus" data-id="${esc(mid)}">
-      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.bus}</div>
+    return `<div class="row" data-act="goproduct" data-id="${esc(mid)}">
+      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.product}</div>
       <div class="row-main"><div class="row-t">${esc(m.name)}</div><div class="row-s mono">${esc(m.code)}</div></div>
       <div class="row-end"><span class="qty">${esc(t('item.usedInQty', { n: qty }))}</span>${ICONS.chev}</div>
     </div>`;
@@ -1238,7 +1290,7 @@ async function handleExcelFile(file) {
   if (!xlsxReady()) { toast(t('x.errLib')); return; }
   try {
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: 'array', cellDates: false });
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false, codepage: 65001 });
     const sheets = analyzeWorkbook(wb);
     const usable = sheets.filter((s) => (s.out && s.out.length) || (s.errors && s.errors.length));
     if (!usable.length) { toast(t('x.errHeaders')); return; }
@@ -1454,6 +1506,187 @@ function exportBom(modelId) {
   toast(t('x.exportDone', { n: out.length - 1 }));
 }
 
+/* ---------- BOM from an Excel sheet, inside one product ---------- */
+const BOM_QTY_ALIASES = ['qty', 'quantity', 'qnty', 'qnt', 'count', 'الكمية', 'كمية', 'الكميه', 'العدد', 'عدد'];
+let bomxState = null;
+
+function bomQtyHeader(cell) {
+  const h = normHeader(cell);
+  if (!h) return false;
+  return BOM_QTY_ALIASES.some((a) => normHeader(a) === h);
+}
+
+function analyzeBomSheet(fileName, sheetName, rows, productId) {
+  const head = findHeader(rows);
+  let cols = [];
+  let dataStart = 0;
+  let usedFirstCol = false;
+  if (head) {
+    const b = buildColumns(rows, head.headerRow);
+    cols = b.cols.slice();
+    dataStart = b.dataStart;
+    const header = rows[head.headerRow] || [];
+    const usedIdx = new Set(cols.map((c) => c.idx));
+    header.forEach((cell, idx) => {
+      if (usedIdx.has(idx)) return;
+      if (bomQtyHeader(cell) && !cols.some((c) => c.key === 'qty')) { cols.push({ idx, key: 'qty', label: cleanCell(cell) }); usedIdx.add(idx); }
+    });
+  }
+  let codeCol = cols.find((c) => c.key === 'code');
+  if (!codeCol) { codeCol = { idx: 0, key: 'code', label: '' }; usedFirstCol = true; }
+  const qtyCol = cols.find((c) => c.key === 'qty');
+  const inBom = new Map();
+  bomLines(productId).forEach((l) => { if (l.kind === 'item' && l.itemId) inBom.set(l.itemId, l); });
+  const byCode = new Map();
+  alive().forEach((it) => byCode.set(normalize(it.code), it));
+  const seen = new Map();
+  const out = [];
+  const errors = [];
+  for (let r = dataStart; r < rows.length; r++) {
+    const raw = rows[r] || [];
+    const excelRow = r + 1;
+    if (!raw.map(cleanCell).filter((x) => x !== '').length) continue;
+    const code = cleanCell(raw[codeCol.idx]);
+    if (!code) { errors.push({ row: excelRow, msg: t('bomx.errNoCode') }); continue; }
+    const key = normalize(code);
+    if (seen.has(key)) { errors.push({ row: excelRow, msg: t('bomx.errDup'), code }); continue; }
+    seen.set(key, excelRow);
+    const data = {};
+    FIELD_DEFS.forEach((f) => { data[f.key] = ''; });
+    cols.forEach(({ idx, key: k }) => {
+      if (k === 'qty' || idx === codeCol.idx) return;
+      const v = cleanCell(raw[idx]);
+      if (v) data[k] = v;
+    });
+    data.code = code;
+    let qty = NaN;
+    if (qtyCol) qty = Number(cleanCell(raw[qtyCol.idx]).replace(',', '.'));
+    const hasQty = isFinite(qty) && qty > 0;
+    const existing = byCode.get(key) || null;
+    out.push({
+      excelRow, code, name: data.name || '', qty: hasQty ? qty : 1, hasQty, data,
+      existingId: existing ? existing.id : null, inBom: existing ? !!inBom.get(existing.id) : false
+    });
+  }
+  const labels = cols.filter((c) => c.key !== 'qty').map((c) => c.label || c.key);
+  if (qtyCol) labels.push(qtyCol.label || 'qty');
+  return { fileName, sheetName, rows: out, errors, cols: labels, usedFirstCol, hasQtyCol: !!qtyCol };
+}
+
+async function handleBomFile(file) {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  const productId = state.productId;
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false, codepage: 65001 });
+    const name = wb.SheetNames[0];
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false });
+    const st = analyzeBomSheet(file.name, name, rows, productId);
+    if (!st.rows.length && !st.errors.length) { toast(t('bomx.empty')); return; }
+    bomxState = st;
+    openBomPreview();
+  } catch (e) {
+    console.error('bom-import', e && (e.stack || e.message || e));
+    toast(t('x.errRead'));
+  }
+}
+
+function openBomPreview() {
+  const st = bomxState;
+  if (!st) return;
+  const newItems = st.rows.filter((r) => !r.existingId).length;
+  const inBom = st.rows.filter((r) => r.inBom).length;
+  const exist = st.rows.length - newItems;
+  const preview = st.rows.slice(0, 25).map((r) => `<div class="pick-item" style="cursor:default">
+      <div class="row-main">
+        <div class="row-t mono">${esc(r.code)}</div>
+        <div class="row-s">${esc(r.name || '—')}${r.hasQty ? '' : ' · ' + esc(t('bomx.noQtyRow'))}</div>
+      </div>
+      <span class="qty">${esc(String(r.qty))}</span>
+      <span class="tag ${r.inBom ? 'ok' : (r.existingId ? 'st' : 'warn')}">${esc(r.inBom ? t('bomx.actInBom') : (r.existingId ? t('bomx.actExist') : t('bomx.actNew')))}</span>
+    </div>`).join('');
+  const errs = st.errors.slice(0, 10).map((e) => `<div class="kv"><div class="kv-k">${esc(t('x.row', { n: e.row }))}</div><div class="kv-v">${esc(e.msg)}${e.code ? ' · ' + esc(e.code) : ''}</div></div>`).join('');
+  modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
+    <h3>${esc(t('bomx.title'))}</h3>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.file'))}</div><div class="kv-v mono">${esc(st.fileName)}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.cols'))}</div><div class="kv-v">${st.cols.length ? st.cols.map((l) => `<span class="tag st">${esc(l)}</span>`).join(' ') : '—'}</div></div>
+    ${st.usedFirstCol ? `<div class="hint">${esc(t('bomx.firstCol'))}</div>` : ''}
+    <div class="kv"><div class="kv-k">${esc(t('bomx.rows'))}</div><div class="kv-v mono">${st.rows.length}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.newItems'))}</div><div class="kv-v mono">${newItems}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.existingItems'))}</div><div class="kv-v mono">${exist}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.inBom'))}</div><div class="kv-v mono">${inBom}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.errors'))}</div><div class="kv-v mono" style="color:${st.errors.length ? 'var(--danger)' : 'var(--ok)'}">${st.errors.length}</div></div>
+    ${st.hasQtyCol ? '' : `<div class="notice" style="margin-top:10px">${esc(t('bomx.noQty'))}</div>`}
+    <div class="sec-title"><span>${esc(t('bomx.preview'))}</span></div>
+    <div class="pick-list">${preview}</div>
+    ${st.rows.length > 25 ? `<div class="hint">${esc(t('bomx.more', { n: st.rows.length - 25 }))}</div>` : ''}
+    ${errs ? `<div class="sec-title"><span>${esc(t('bomx.errors'))}</span></div><div class="card pad">${errs}</div>` : ''}
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="btn ghost" data-act="bomx-cancel">${esc(t('common.cancel'))}</button>
+      <button class="btn" data-act="bomx-run" ${st.rows.length ? '' : 'disabled'}>${esc(t('bomx.run', { n: st.rows.length }))}</button>
+    </div></div></div>`;
+}
+
+async function runBomImport() {
+  const st = bomxState;
+  if (!st || !st.rows.length) return;
+  const productId = state.productId;
+  const now = new Date().toISOString();
+  let addedLines = 0;
+  let updatedLines = 0;
+  let newItems = 0;
+  let sort = nextSort(productId, null);
+  const codeMap = new Map();
+  alive().forEach((it) => codeMap.set(normalize(it.code), it));
+  for (const r of st.rows) {
+    let it = r.existingId ? ITEMS.get(r.existingId) : codeMap.get(normalize(r.code));
+    if (!it) {
+      const rec = Object.assign(blankItem(), { id: uid(), createdAt: now, updatedAt: now, deleted: 0, deletedAt: null, photoIds: [], installPhotoIds: [], attrs: {} });
+      Object.keys(r.data).forEach((k) => { if (k !== 'status' && r.data[k] !== '') rec[k] = r.data[k]; });
+      rec.code = r.code;
+      rec.status = 'active';
+      await DB.putRec('items', rec);
+      ITEMS.set(rec.id, rec);
+      codeMap.set(normalize(rec.code), rec);
+      newItems++;
+      it = rec;
+    } else {
+      const merged = Object.assign({}, it);
+      let changed = false;
+      Object.keys(r.data).forEach((k) => {
+        if (k === 'status') return;
+        const v = r.data[k];
+        if (!v) return;
+        if (!String(merged[k] || '').trim()) { merged[k] = v; changed = true; }
+      });
+      if (changed) { merged.updatedAt = now; await DB.putRec('items', merged); ITEMS.set(merged.id, merged); }
+      it = merged;
+    }
+    const line = bomLines(productId).find((l) => l.kind === 'item' && l.itemId === it.id);
+    if (line) {
+      const upd = Object.assign({}, line, { qty: r.qty, updatedAt: now });
+      if (r.data.uom && !String(line.uom || '').trim()) upd.uom = r.data.uom;
+      if (r.data.station && !String(line.station || '').trim()) upd.station = r.data.station;
+      await DB.putRec('bom', upd);
+      updatedLines++;
+    } else {
+      const rec = {
+        id: uid(), modelId: productId, parentId: null, kind: 'item', itemId: it.id, label: '',
+        qty: r.qty, uom: r.data.uom || '', station: r.data.station || '',
+        sort: sort++, createdAt: now, updatedAt: now
+      };
+      await DB.putRec('bom', rec);
+      addedLines++;
+    }
+  }
+  await loadBom(productId);
+  bomxState = null;
+  modalRoot.innerHTML = '';
+  await reload();
+  toast(t('bomx.done', { a: addedLines, u: updatedLines, i: newItems }));
+  render();
+}
+
 /* ---------- events ---------- */
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
@@ -1540,24 +1773,28 @@ document.addEventListener('click', async (e) => {
   else if (act === 'excel-import') { const inp = $('#excelInput'); if (inp) inp.click(); else { go('settings'); setTimeout(() => { const i2 = $('#excelInput'); if (i2) i2.click(); }, 150); } }
   else if (act === 'excel-template') { downloadTemplate(); }
   else if (act === 'excel-export') { exportItems(); }
-  else if (act === 'exportbom') { exportBom(el.getAttribute('data-id') || state.busId); }
+  else if (act === 'exportbom') { exportBom(el.getAttribute('data-id') || state.productId); }
   else if (act === 'import-run') { await runImport(); }
   else if (act === 'import-cancel') { importState = null; importResult = null; go('settings'); }
   else if (act === 'import-done') { importResult = null; go('items'); }
-  else if (act === 'gobus') { go('bus/' + el.getAttribute('data-id')); }
-  else if (act === 'addmodel') { openModelSheet({}); }
-  else if (act === 'editmodel') { openModelSheet({ model: MODELS.get(el.getAttribute('data-id')) }); }
-  else if (act === 'delmodel') {
+  else if (act === 'goproduct') { go('product/' + el.getAttribute('data-id')); }
+  else if (act === 'addproduct') { openProductSheet({}); }
+  else if (act === 'editproduct') { openProductSheet({ model: MODELS.get(el.getAttribute('data-id')) }); }
+  else if (act === 'clearProdSearch') { state.pq = ''; const ps = $('#prodSearch'); if (ps) ps.value = ''; const pa = $('#prodArea'); if (pa) { pa.innerHTML = prodListHTML(); hydratePhotos(pa); } }
+  else if (act === 'bomimport') { const bi = $('#bomExcelInput'); if (bi) bi.click(); }
+  else if (act === 'bomx-run') { await runBomImport(); }
+  else if (act === 'bomx-cancel') { bomxState = null; modalRoot.innerHTML = ''; }
+  else if (act === 'delproduct') {
     const m = MODELS.get(el.getAttribute('data-id'));
     if (!m) return;
-    showModal({ title: t('buses.deleteModel'), body: t('buses.deleteBody'), actions: [
+    showModal({ title: t('products.deleteProduct'), body: t('products.deleteBody'), actions: [
       { label: t('common.cancel'), cls: 'ghost' },
       { label: t('common.delete'), cls: 'danger', onClick: async () => {
         const lines = await loadBom(m.id);
         for (const l of lines) await DB.delRec('bom', l.id);
         await DB.delRec('models', m.id);
         MODELS.delete(m.id); BOM.delete(m.id);
-        toast(t('toast.deleted')); go('buses');
+        toast(t('toast.deleted')); go('products');
       } }
     ] });
   }
@@ -1566,17 +1803,24 @@ document.addEventListener('click', async (e) => {
     if (state.collapsed.has(gid)) state.collapsed.delete(gid); else state.collapsed.add(gid);
     render();
   }
-  else if (act === 'addline') { openLineSheet({ modelId: state.busId, parentId: el.getAttribute('data-parent') || null, kind: 'item' }); }
-  else if (act === 'addgroup') { openLineSheet({ modelId: state.busId, parentId: el.getAttribute('data-parent') || null, kind: 'group' }); }
+  else if (act === 'addline') { openLineSheet({ modelId: state.productId, parentId: el.getAttribute('data-parent') || null, kind: 'item' }); }
+  else if (act === 'addgroup') { openLineSheet({ modelId: state.productId, parentId: el.getAttribute('data-parent') || null, kind: 'group' }); }
   else if (act === 'editline') {
     const lid = el.getAttribute('data-id');
-    const l = bomLines(state.busId).find((x) => x.id === lid);
-    if (l) openLineSheet({ modelId: state.busId, line: l, kind: l.kind });
+    const l = bomLines(state.productId).find((x) => x.id === lid);
+    if (l) openLineSheet({ modelId: state.productId, line: l, kind: l.kind });
   }
   else if (act === 'gocat') { state.fCat = el.getAttribute('data-cat'); state.showDeleted = false; state.status = 'all'; state.limit = 40; go('items'); }
 });
 
 document.addEventListener('input', (e) => {
+  const pel = e.target.closest('[data-act="psearch"]');
+  if (pel) {
+    state.pq = pel.value;
+    const pa = $('#prodArea');
+    if (pa) { pa.innerHTML = prodListHTML(); hydratePhotos(pa); }
+    return;
+  }
   const el = e.target.closest('[data-act="search"]');
   if (!el) return;
   state.q = el.value;
@@ -1604,6 +1848,7 @@ document.addEventListener('change', (e) => {
   }
   if (t2.id === 'importInput' && t2.files && t2.files[0]) { importBackup(t2.files[0]); t2.value = ''; }
   if (t2.id === 'excelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleExcelFile(f); }
+  if (t2.id === 'bomExcelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleBomFile(f); }
   if (t2.matches('[data-act="fcat"]')) { state.fCat = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
   if (t2.matches('[data-act="fstation"]')) { state.fStation = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
 });

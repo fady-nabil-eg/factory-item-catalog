@@ -189,3 +189,6 @@ html[dir="rtl"] .field select{background-position:18px 19px,13px 19px}
 .tab{font-size:9.5px}
 .tab svg{width:20px;height:20px}
 .tab.add .tab-ico svg{width:21px;height:21px}
+/* ---------- products / empty fields ---------- */
+.kv-v.empty{color:var(--ink-3);font-weight:500}
+.empty-chip{display:inline-block;padding:2px 9px;border:1px dashed #C3CDDB;border-radius:8px;color:var(--ink-3);font-size:12px;font-weight:600}
