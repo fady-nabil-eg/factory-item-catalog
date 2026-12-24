@@ -812,6 +812,12 @@ function viewProducts() {
   <div class="searchbar">
     <div class="search">${ICONS.search}<input id="prodSearch" type="search" inputmode="search" autocomplete="off" placeholder="${esc(t('products.search'))}" value="${esc(state.pq)}" data-act="psearch"><button class="clear" data-act="clearProdSearch" aria-label="clear">×</button></div>
   </div>
+  <div class="card pad" style="margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:8px"><span style="width:18px;height:18px;display:inline-flex;color:var(--navy-2)">${ICONS.excel}</span><b style="font-size:14px">${esc(t('bulkx.title'))}</b></div>
+    <div class="hint" style="margin:6px 0 10px">${esc(t('bulkx.hint'))}</div>
+    <button class="btn block" data-act="bulkimport">${esc(t('bulkx.btn'))}</button>
+    <input type="file" id="bulkExcelInput" accept=".xlsx,.xls,.csv" hidden>
+  </div>
   <div id="prodArea">${prodListHTML()}</div>
   <div style="margin-top:14px"><button class="btn ghost" data-act="addproduct">${esc(t('products.add'))}</button></div>`;
 }
@@ -841,16 +847,19 @@ function bomRowHTML(modelId, line, depth) {
   const station = line.station || (it ? it.station : '');
   const first = it && it.photoIds && it.photoIds[0];
   const thumb = first ? `<div class="thumb sm" data-photo="${esc(first)}"></div>` : `<div class="thumb sm">${esc(name.slice(0, 2))}</div>`;
+  const kids = childLines(modelId, line.id);
+  const open = !state.collapsed.has(line.id);
   return `<div class="bom-row item" data-act="open" data-id="${esc(it ? it.id : '')}" style="padding-inline-start:${pad}px">
-      <span class="tw"></span>
+      ${kids.length ? `<span class="tw" data-act="toggle" data-id="${esc(line.id)}">${open ? ICONS.chevDown : ICONS.chev}</span>` : '<span class="tw"></span>'}
       ${thumb}
       <div class="bom-main">
         <div class="bom-t">${esc(name)}${gone ? ` <span class="tag off">${esc(t('bom.deletedItem'))}</span>` : ''}</div>
-        <div class="bom-s mono">${esc(code || '—')}${station ? ' · ' + esc(station) : ''}</div>
+        <div class="bom-s mono">${esc(code || '—')}${station ? ' · ' + esc(station) : ''}${kids.length ? ' · ' + esc(t('products.linesCount', { n: kids.length })) : ''}</div>
       </div>
       <span class="qty">${esc(String(line.qty))} ${esc(line.uom || '')}</span>
+      <button class="icon-sq" data-act="addline" data-parent="${esc(line.id)}" title="${esc(t('bom.addItem'))}">${ICONS.plus}</button>
       <button class="icon-sq" data-act="editline" data-id="${esc(line.id)}">${ICONS.pencil}</button>
-    </div>`;
+    </div>` + (kids.length && open ? kids.map((k) => bomRowHTML(modelId, k, depth + 1)).join('') : '');
 }
 
 function viewProduct(modelId) {
@@ -1493,7 +1502,8 @@ function exportBom(modelId) {
         walk(l.id, depth + 1);
       } else {
         const it = ITEMS.get(l.itemId);
-        out.push([depth + 1, it ? it.code : '', it ? it.name : (ar ? 'صنف محذوف' : 'deleted item'), Number(l.qty) || 0, l.uom || '', l.station || '', ar ? 'صنف' : 'item']);
+        out.push([depth + 1, it ? it.code : '', it ? (it.name || it.code) : (ar ? 'صنف محذوف' : 'deleted item'), Number(l.qty) || 0, l.uom || '', l.station || '', ar ? 'صنف' : 'item']);
+        walk(l.id, depth + 1);
       }
     });
   };
@@ -1687,6 +1697,374 @@ async function runBomImport() {
   render();
 }
 
+/* ---------- one big BOM sheet -> one tree per product ---------- */
+const BOM_STRUCT = [
+  { key: 'product', aliases: ['product', 'product code', 'productcode', 'model', 'model code', 'modelcode', 'finished good', 'finished product', 'fg', 'parent product', 'top item', 'top level', 'المنتج', 'كود المنتج', 'المنتج النهائي', 'الموديل', 'موديل', 'رقم الموديل', 'كود الموديل', 'المنتج التام'] },
+  { key: 'parent', aliases: ['parent', 'parent code', 'parentcode', 'parent item', 'parent part', 'assembly', 'upper assembly', 'sub assembly', 'subassembly', 'الأب', 'كود الأب', 'الاب', 'الأصل', 'التجميع', 'المجموعة الأم', 'المنتج الأب'] },
+  { key: 'child', aliases: ['child', 'child code', 'childcode', 'component', 'component code', 'componentcode', 'part', 'part no', 'part number', 'partno', 'item', 'item code', 'itemcode', 'code', 'material', 'material code', 'المكون', 'كود المكون', 'القطعة', 'رقم القطعة', 'كود القطعة', 'الصنف', 'كود الصنف', 'الكود', 'كود', 'البند', 'رقم البند', 'المادة', 'كود المادة'] },
+  { key: 'qty', aliases: ['qty', 'quantity', 'qnty', 'qnt', 'qty per', 'qtyper', 'usage', 'الكمية', 'كمية', 'الكميه', 'العدد', 'عدد'] },
+  { key: 'level', aliases: ['level', 'lvl', 'depth', 'tier', 'bom level', 'المستوى', 'مستوى', 'الليفل', 'المستوي'] },
+  { key: 'uom', aliases: ['uom', 'unit', 'units', 'unit of measure', 'الوحدة', 'وحدة', 'الوحده'] },
+  { key: 'name', aliases: ['name', 'item name', 'part name', 'component name', 'اسم الصنف', 'الاسم', 'اسم', 'البيان', 'بيان'] },
+  { key: 'station', aliases: ['station', 'work station', 'workstation', 'محطة التركيب', 'المحطة', 'محطة'] }
+];
+let bulkState = null;
+
+function structKey(cell) {
+  const h = normHeader(cell);
+  if (!h) return null;
+  for (const g of BOM_STRUCT) for (const a of g.aliases) if (normHeader(a) === h) return g.key;
+  for (const g of BOM_STRUCT) {
+    for (const a of g.aliases) {
+      const na = normHeader(a);
+      if (na.length >= 3 && h.includes(na)) return g.key;
+    }
+  }
+  return null;
+}
+
+function numCell(v) {
+  const s = String(v == null ? '' : v).replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/,/g, '').replace(/\s/g, '');
+  if (!s) return NaN;
+  const n = Number(s);
+  return isFinite(n) ? n : NaN;
+}
+
+function bomColumns(headerRow) {
+  const map = {};
+  const fields = [];
+  (headerRow || []).forEach((cell, idx) => {
+    const sk = structKey(cell);
+    if (sk) { if (!(sk in map)) map[sk] = idx; return; }
+    const fk = matchField(cell);
+    if (fk) { if (!fields.some((f) => f.key === fk)) fields.push({ idx, key: fk }); return; }
+    if (fk === null && cleanCell(cell) && ['description', 'desc', 'الوصف', 'وصف'].includes(normHeader(cell))) fields.push({ idx, key: 'description' });
+  });
+  return { map, fields };
+}
+
+function bomHeaderRow(rows) {
+  let best = null;
+  const lim = Math.min(rows.length, 20);
+  for (let i = 0; i < lim; i++) {
+    const row = rows[i] || [];
+    const keys = new Set();
+    row.forEach((c) => { const k = structKey(c); if (k) keys.add(k); });
+    const fieldCount = row.filter((c) => matchField(c)).length;
+    const score = keys.size + (keys.has('child') ? 2 : 0) + (keys.has('qty') ? 1 : 0) + (fieldCount ? 1 : 0);
+    const ok = keys.size >= 2 || (keys.has('child') && fieldCount >= 1);
+    if (ok && (!best || score > best.score)) best = { idx: i, score };
+  }
+  return best;
+}
+
+function parseBomSheet(sheetName, rows) {
+  const out = { name: sheetName, layout: 'sheet', rows: 0, errors: [], cols: [], header: false, products: [] };
+  const head = bomHeaderRow(rows);
+  let cols;
+  let dataStart;
+  if (head) { cols = bomColumns(rows[head.idx]); dataStart = head.idx + 1; out.header = true; }
+  else { cols = { map: { child: 0 }, fields: [] }; dataStart = 0; out.layout = 'nohdr'; }
+  const at = (k) => (cols.map[k] == null ? null : cols.map[k]);
+  const entries = [];
+  let minLevel = Infinity;
+  for (let r = dataStart; r < rows.length; r++) {
+    const raw = rows[r] || [];
+    if (!raw.map(cleanCell).filter((x) => x !== '').length) continue;
+    const cIdx = at('child');
+    const child = cIdx == null ? '' : cleanCell(raw[cIdx]);
+    if (!child) { out.errors.push({ sheet: sheetName, row: r + 1, msg: t('bulkx.errNoCode') }); continue; }
+    const e = { row: r + 1, child, product: '', parent: '', level: null, qty: NaN, uom: '', station: '', name: '', fields: {} };
+    if (at('product') != null) e.product = cleanCell(raw[at('product')]);
+    if (at('parent') != null) e.parent = cleanCell(raw[at('parent')]);
+    if (at('level') != null) { const lv = numCell(cleanCell(raw[at('level')])); if (isFinite(lv)) { e.level = lv; if (lv < minLevel) minLevel = lv; } }
+    if (at('qty') != null) e.qty = numCell(cleanCell(raw[at('qty')]));
+    if (at('uom') != null) e.uom = cleanCell(raw[at('uom')]);
+    if (at('station') != null) e.station = cleanCell(raw[at('station')]);
+    if (at('name') != null) e.name = cleanCell(raw[at('name')]);
+    cols.fields.forEach((f) => {
+      const v = cleanCell(raw[f.idx]);
+      if (!v) return;
+      if (f.key === 'name') { if (!e.name) e.name = v; return; }
+      if (f.key === 'description') { if (!e.name) e.name = v; return; }
+      if (f.key === 'uom') { if (!e.uom) e.uom = v; return; }
+      if (f.key === 'station') { if (!e.station) e.station = v; return; }
+      if (f.key === 'code') return;
+      e.fields[f.key] = v;
+    });
+    entries.push(e);
+  }
+  const base = isFinite(minLevel) ? minLevel : 0;
+  entries.forEach((e) => { if (e.level != null) e.level -= base; });
+  out.rows = entries.length;
+  out.cols = Object.keys(cols.map).concat(cols.fields.map((f) => f.key));
+  if (at('product') != null) out.layout = 'product';
+  else if (at('level') != null) out.layout = 'level';
+  else if (at('parent') != null) out.layout = 'parent';
+  else if (out.header) out.layout = 'sheet';
+
+  const byKey = new Map();
+  const ensure = (code, name) => {
+    const k = normalize(code);
+    let p = byKey.get(k);
+    if (!p) { p = { code, name: name || '', edges: new Map(), dups: 0, cycles: 0 }; byKey.set(k, p); }
+    if (!p.name && name) p.name = name;
+    return p;
+  };
+  const addEdge = (p, parentCode, e) => {
+    const pk = normalize(parentCode || p.code);
+    if (!p.edges.has(pk)) p.edges.set(pk, new Map());
+    const cm = p.edges.get(pk);
+    const ck = normalize(e.child);
+    const prev = cm.get(ck);
+    if (prev) { prev.dup = (prev.dup || 0) + 1; p.dups++; if (isFinite(e.qty)) prev.qty = (isFinite(prev.qty) ? prev.qty : 0) + e.qty; return; }
+    cm.set(ck, { code: e.child, qty: e.qty, uom: e.uom, station: e.station, name: e.name, fields: e.fields, row: e.row });
+  };
+
+  if (out.layout === 'product') {
+    for (const e of entries) {
+      const pcode = e.product || e.parent;
+      if (!pcode) { out.errors.push({ sheet: sheetName, row: e.row, msg: t('bulkx.errNoProduct'), code: e.child }); continue; }
+      addEdge(ensure(pcode, ''), e.parent || pcode, e);
+    }
+  } else if (out.layout === 'level') {
+    const stack = [];
+    for (const e of entries) {
+      const lv = e.level == null ? 0 : e.level;
+      if (lv <= 0) { ensure(e.child, e.name); stack.length = 0; stack[0] = e; continue; }
+      const parentEntry = stack[lv - 1];
+      const rootEntry = stack[0];
+      if (!parentEntry || !rootEntry) { out.errors.push({ sheet: sheetName, row: e.row, msg: t('bulkx.errNoParent'), code: e.child }); continue; }
+      addEdge(ensure(rootEntry.child, rootEntry.name), parentEntry.child, e);
+      stack[lv] = e;
+      stack.length = lv + 1;
+    }
+  } else if (out.layout === 'parent') {
+    const parentOf = new Map();
+    entries.forEach((e) => { if (e.parent) parentOf.set(normalize(e.child), e.parent); });
+    const rootOf = (code) => {
+      let cur = code;
+      const seen = new Set();
+      let guard = 0;
+      while (parentOf.has(normalize(cur)) && guard++ < 40) {
+        const nx = parentOf.get(normalize(cur));
+        if (seen.has(normalize(nx))) break;
+        seen.add(normalize(nx));
+        cur = nx;
+      }
+      return cur;
+    };
+    for (const e of entries) {
+      const rootCode = rootOf(e.parent || e.child);
+      addEdge(ensure(rootCode, ''), e.parent || rootCode, e);
+    }
+  } else {
+    const p = ensure(sheetName, sheetName);
+    for (const e of entries) addEdge(p, sheetName, e);
+  }
+  out.products = Array.from(byKey.values());
+  return out;
+}
+
+function bulkTree(p) {
+  const lines = [];
+  const walk = (parentCode, parentLineId, depth, path) => {
+    const cm = p.edges.get(normalize(parentCode));
+    if (!cm) return;
+    let sort = 0;
+    for (const [ck, c] of cm) {
+      if (path.has(ck)) { p.cycles++; continue; }
+      const qtyOk = isFinite(c.qty) && c.qty > 0;
+      const id = uid();
+      lines.push({ id, parentId: parentLineId, code: c.code, qty: qtyOk ? c.qty : 1, qtyDefault: !qtyOk, uom: c.uom || '', station: c.station || '', name: c.name || '', fields: c.fields || {}, depth, sort: ++sort });
+      if (depth < 15) walk(c.code, id, depth + 1, new Set([...path, ck]));
+    }
+  };
+  walk(p.code, null, 0, new Set([normalize(p.code)]));
+  return lines;
+}
+
+function buildBulk(wb, fileName) {
+  const products = new Map();
+  const errors = [];
+  const sheets = [];
+  const layouts = new Set();
+  for (const name of wb.SheetNames) {
+    let rows = [];
+    try { rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false }); } catch (e) { rows = []; }
+    if (!rows.length) continue;
+    const parsed = parseBomSheet(name, rows);
+    if ((parsed.layout === 'nohdr' || parsed.layout === 'sheet') && /^sheet\s*\d*$/i.test(name)) {
+      const base = fileName.replace(/\.[^.]+$/, '');
+      parsed.products.forEach((p) => { p.code = base; p.name = p.name === name ? base : p.name; p.edges = new Map(Array.from(p.edges.entries()).map(([k, v]) => [k === normalize(name) ? normalize(base) : k, v])); });
+    }
+    sheets.push({ name, rows: parsed.rows, layout: parsed.layout, cols: parsed.cols });
+    layouts.add(parsed.layout);
+    parsed.errors.forEach((e) => errors.push(e));
+    parsed.products.forEach((p) => {
+      const k = normalize(p.code);
+      const prev = products.get(k);
+      if (!prev) { products.set(k, p); return; }
+      p.edges.forEach((cm, pk) => {
+        if (!prev.edges.has(pk)) { prev.edges.set(pk, cm); return; }
+        const mine = prev.edges.get(pk);
+        cm.forEach((v, ck) => { if (!mine.has(ck)) mine.set(ck, v); });
+      });
+      prev.dups += p.dups;
+      prev.cycles += p.cycles;
+      if (!prev.name && p.name) prev.name = p.name;
+    });
+  }
+  const itemMap = new Map();
+  const list = [];
+  let lineCount = 0;
+  products.forEach((p) => {
+    const tree = bulkTree(p);
+    lineCount += tree.length;
+    tree.forEach((l) => {
+      const ck = normalize(l.code);
+      const prev = itemMap.get(ck);
+      if (!prev) { itemMap.set(ck, { code: l.code, name: l.name, uom: l.uom, station: l.station, fields: Object.assign({}, l.fields) }); return; }
+      if (!prev.name && l.name) prev.name = l.name;
+      if (!prev.uom && l.uom) prev.uom = l.uom;
+      if (!prev.station && l.station) prev.station = l.station;
+      Object.keys(l.fields).forEach((k) => { if (!prev.fields[k]) prev.fields[k] = l.fields[k]; });
+    });
+    list.push({ code: p.code, name: p.name, tree, dups: p.dups, cycles: p.cycles, modelId: null });
+  });
+  const byCode = new Map();
+  alive().forEach((it) => byCode.set(normalize(it.code), it));
+  const modelByCode = new Map();
+  MODELS.forEach((m) => modelByCode.set(normalize(m.code), m));
+  let newProducts = 0;
+  let existingProducts = 0;
+  list.forEach((p) => {
+    const m = modelByCode.get(normalize(p.code));
+    if (m) { p.modelId = m.id; existingProducts++; } else newProducts++;
+  });
+  const newItems = Array.from(itemMap.keys()).filter((k) => !byCode.has(k)).length;
+  return {
+    fileName, sheets, layouts: Array.from(layouts), products: list, itemMap, newItems, newProducts, existingProducts,
+    lines: lineCount, errors, dups: list.reduce((n, p) => n + p.dups, 0), cycles: list.reduce((n, p) => n + p.cycles, 0)
+  };
+}
+
+async function handleBulkFile(file) {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false, codepage: 65001 });
+    const st = buildBulk(wb, file.name);
+    if (!st.products.length && !st.errors.length) { toast(t('bulkx.empty')); return; }
+    bulkState = st;
+    openBulkPreview();
+  } catch (e) {
+    console.error('bulk-bom', e && (e.stack || e.message || e));
+    toast(t('x.errRead'));
+  }
+}
+
+function openBulkPreview() {
+  const st = bulkState;
+  if (!st) return;
+  const layoutLabel = st.layouts.map((l) => t('bulkx.layout.' + l)).join(' · ');
+  const rows = st.products.slice(0, 20).map((p) => `<div class="pick-item" style="cursor:default">
+      <div class="row-main">
+        <div class="row-t mono">${esc(p.code)}</div>
+        <div class="row-s">${esc(p.name || '—')} · ${esc(t('products.linesCount', { n: p.tree.length }))}</div>
+      </div>
+      <span class="tag ${p.modelId ? 'st' : 'ok'}">${esc(p.modelId ? t('bomx.actExist') : t('bomx.actNew'))}</span>
+    </div>`).join('');
+  const errs = st.errors.slice(0, 10).map((e) => `<div class="kv"><div class="kv-k">${esc(e.sheet)} · ${esc(t('x.row', { n: e.row }))}</div><div class="kv-v">${esc(e.msg)}${e.code ? ' · ' + esc(e.code) : ''}</div></div>`).join('');
+  modalRoot.innerHTML = `<div class="modal-back"><div class="modal sheet">
+    <h3>${esc(t('bulkx.title'))}</h3>
+    <div class="kv"><div class="kv-k">${esc(t('bomx.file'))}</div><div class="kv-v mono">${esc(st.fileName)}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.sheets'))}</div><div class="kv-v">${st.sheets.map((s) => esc(s.name) + ' (' + s.rows + ')').join(' · ')}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.cols'))}</div><div class="kv-v">${esc(layoutLabel)}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.products'))}</div><div class="kv-v mono">${st.products.length}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.lines'))}</div><div class="kv-v mono">${st.lines}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.items'))}</div><div class="kv-v mono">${st.itemMap.size}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.newItems'))}</div><div class="kv-v mono">${st.newItems}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.newProducts'))}</div><div class="kv-v mono">${st.newProducts}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.existProducts'))}</div><div class="kv-v mono">${st.existingProducts}</div></div>
+    ${st.dups ? `<div class="kv"><div class="kv-k">${esc(t('bulkx.dups'))}</div><div class="kv-v mono">${st.dups}</div></div>` : ''}
+    ${st.cycles ? `<div class="kv"><div class="kv-k">${esc(t('bulkx.cycles'))}</div><div class="kv-v mono">${st.cycles}</div></div>` : ''}
+    <div class="kv"><div class="kv-k">${esc(t('bulkx.errors'))}</div><div class="kv-v mono" style="color:${st.errors.length ? 'var(--danger)' : 'var(--ok)'}">${st.errors.length}</div></div>
+    <div class="notice info" style="margin-top:10px">${esc(t('bulkx.replaceNote'))}</div>
+    <div class="sec-title"><span>${esc(t('bulkx.preview'))}</span></div>
+    <div class="pick-list">${rows}</div>
+    ${st.products.length > 20 ? `<div class="hint">${esc(t('bulkx.more', { n: st.products.length - 20 }))}</div>` : ''}
+    ${errs ? `<div class="sec-title"><span>${esc(t('bulkx.errors'))}</span></div><div class="card pad">${errs}</div>` : ''}
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="btn ghost" data-act="bulkx-cancel">${esc(t('common.cancel'))}</button>
+      <button class="btn" data-act="bulkx-run" ${st.products.length ? '' : 'disabled'}>${esc(t('bulkx.run', { n: st.products.length }))}</button>
+    </div></div></div>`;
+}
+
+async function runBulkImport() {
+  const st = bulkState;
+  if (!st || !st.products.length) return;
+  const now = new Date().toISOString();
+  const byCode = new Map();
+  alive().forEach((it) => byCode.set(normalize(it.code), it));
+  let createdItems = 0;
+  let createdProducts = 0;
+  let writtenLines = 0;
+  for (const x of st.itemMap.values()) {
+    const key = normalize(x.code);
+    const existing = byCode.get(key);
+    if (existing) {
+      const merged = Object.assign({}, existing);
+      let changed = false;
+      ['name', 'uom', 'station'].forEach((f) => { if (!String(merged[f] || '').trim() && x[f]) { merged[f] = x[f]; changed = true; } });
+      Object.keys(x.fields || {}).forEach((f) => { if (x.fields[f] && !String(merged[f] || '').trim()) { merged[f] = x.fields[f]; changed = true; } });
+      if (changed) { merged.updatedAt = now; await DB.putRec('items', merged); ITEMS.set(merged.id, merged); byCode.set(key, merged); }
+      continue;
+    }
+    const rec = Object.assign(blankItem(), { id: uid(), createdAt: now, updatedAt: now, deleted: 0, deletedAt: null, photoIds: [], installPhotoIds: [], attrs: {} });
+    rec.code = x.code;
+    if (x.name) rec.name = x.name;
+    if (x.uom) rec.uom = x.uom;
+    if (x.station) rec.station = x.station;
+    Object.keys(x.fields || {}).forEach((f) => { if (x.fields[f]) rec[f] = x.fields[f]; });
+    await DB.putRec('items', rec);
+    ITEMS.set(rec.id, rec);
+    byCode.set(key, rec);
+    createdItems++;
+  }
+  for (const p of st.products) {
+    let model = p.modelId ? MODELS.get(p.modelId) : null;
+    if (!model) model = Array.from(MODELS.values()).find((m) => normalize(m.code) === normalize(p.code)) || null;
+    if (!model) {
+      model = { id: uid(), code: p.code, name: p.name || '', customer: '', notes: '', createdAt: now, updatedAt: now, deleted: 0 };
+      createdProducts++;
+    } else {
+      model = Object.assign({}, model, { updatedAt: now, deleted: 0 });
+      if (!model.name && p.name) model.name = p.name;
+    }
+    await DB.putRec('models', model);
+    MODELS.set(model.id, model);
+    const old = await loadBom(model.id);
+    for (const l of old) await DB.delRec('bom', l.id);
+    const lines = [];
+    for (const l of p.tree) {
+      const it = byCode.get(normalize(l.code));
+      if (!it) continue;
+      lines.push({ id: l.id, modelId: model.id, parentId: l.parentId, kind: 'item', itemId: it.id, label: '', qty: l.qty, uom: l.uom, station: l.station, sort: l.sort, createdAt: now, updatedAt: now });
+    }
+    if (lines.length) await DB.putMany('bom', lines);
+    writtenLines += lines.length;
+    await loadBom(model.id);
+  }
+  bulkState = null;
+  modalRoot.innerHTML = '';
+  await reload();
+  toast(t('bulkx.done', { p: st.products.length, l: writtenLines, i: createdItems }));
+  state.pq = '';
+  go('products');
+}
+
 /* ---------- events ---------- */
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
@@ -1782,6 +2160,9 @@ document.addEventListener('click', async (e) => {
   else if (act === 'editproduct') { openProductSheet({ model: MODELS.get(el.getAttribute('data-id')) }); }
   else if (act === 'clearProdSearch') { state.pq = ''; const ps = $('#prodSearch'); if (ps) ps.value = ''; const pa = $('#prodArea'); if (pa) { pa.innerHTML = prodListHTML(); hydratePhotos(pa); } }
   else if (act === 'bomimport') { const bi = $('#bomExcelInput'); if (bi) bi.click(); }
+  else if (act === 'bulkimport') { const bi = $('#bulkExcelInput'); if (bi) bi.click(); }
+  else if (act === 'bulkx-run') { await runBulkImport(); }
+  else if (act === 'bulkx-cancel') { bulkState = null; modalRoot.innerHTML = ''; }
   else if (act === 'bomx-run') { await runBomImport(); }
   else if (act === 'bomx-cancel') { bomxState = null; modalRoot.innerHTML = ''; }
   else if (act === 'delproduct') {
@@ -1849,6 +2230,7 @@ document.addEventListener('change', (e) => {
   if (t2.id === 'importInput' && t2.files && t2.files[0]) { importBackup(t2.files[0]); t2.value = ''; }
   if (t2.id === 'excelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleExcelFile(f); }
   if (t2.id === 'bomExcelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleBomFile(f); }
+  if (t2.id === 'bulkExcelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleBulkFile(f); }
   if (t2.matches('[data-act="fcat"]')) { state.fCat = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
   if (t2.matches('[data-act="fstation"]')) { state.fStation = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
 });
