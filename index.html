@@ -20,6 +20,36 @@
   <div class="boot"><div class="boot-logo">FIC</div><div class="boot-txt">...</div></div>
 </div>
 <div id="modal-root"></div>
+<script>
+window.__ficBooted = false;
+window.__ficRepair = function () {
+  Promise.resolve()
+    .then(function () { return 'serviceWorker' in navigator ? navigator.serviceWorker.getRegistrations() : []; })
+    .then(function (rs) { return Promise.all((rs || []).map(function (r) { return r.unregister(); })); })
+    .catch(function () {})
+    .then(function () { return window.caches ? caches.keys() : []; })
+    .then(function (ks) { return Promise.all((ks || []).map(function (k) { return caches.delete(k); })); })
+    .catch(function () {})
+    .then(function () { location.replace(location.pathname + '?r=' + Date.now()); });
+};
+(function () {
+  function watchdog() {
+    setTimeout(function () {
+      if (window.__ficBooted) return;
+      var a = document.getElementById('app');
+      if (!a) return;
+      a.innerHTML = '<div class="boot" style="padding:24px;text-align:center">'
+        + '<div class="boot-logo">!</div>'
+        + '<div class="boot-txt" style="max-width:330px;line-height:1.75;color:#0A2540">التطبيق مش قادر يبدأ.<br><span style="font-size:12.5px;color:#5A6B80">جرّب تقفله وتفتحه تاني. لو فضل كده دوس «إصلاح وتحديث».</span></div>'
+        + '<div style="display:flex;gap:10px;margin-top:16px;width:100%;max-width:330px">'
+        + '<button class="btn" onclick="location.reload()">جرّب تاني</button>'
+        + '<button class="btn ghost" onclick="window.__ficRepair()">إصلاح وتحديث</button>'
+        + '</div></div>';
+    }, 9000);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchdog); else watchdog();
+})();
+</script>
 <script src="vendor/xlsx.full.min.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
