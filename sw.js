@@ -1,4 +1,4 @@
-const CACHE = 'fic-v9';
+const CACHE = 'fic-v10';
 const ASSETS = [
   './',
   './index.html',
