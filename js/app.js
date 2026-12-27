@@ -121,7 +121,7 @@ function renderShell() {
 function renderAppbar() {
   const bar = $('#appbar');
   if (!bar) return;
-  const tabOf = { dashboard: 'dashboard', items: 'items', item: 'items', edit: 'items', new: 'add', categories: 'categories', settings: 'backup', products: 'products', product: 'products', import: 'backup' }[state.view] || 'dashboard';
+  const tabOf = { dashboard: 'dashboard', items: 'items', item: 'items', edit: 'items', new: 'add', categories: 'categories', settings: 'backup', products: 'products', product: 'products', import: 'backup', flat: 'backup' }[state.view] || 'dashboard';
   let title = t('app.title');
   let sub = t('app.sub');
   let back = '';
@@ -134,7 +134,8 @@ function renderAppbar() {
   else if (state.view === 'categories') { title = t('cat.title'); sub = t('items.count', { n: catOptions().length }); }
   else if (state.view === 'settings') { title = t('set.title'); sub = t('app.sub'); }
   else if (state.view === 'products') { title = t('products.title'); sub = t('products.count', { n: MODELS.size }); }
-  else if (state.view === 'import') { title = t('x.title'); sub = importState ? importState.fileName : t('x.sub'); back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'import') { title = t('x.title'); sub = importState ? importState.fileName : t('x.sub'); back = '<button class="back-btn" data-act="back" aria-label="back">' + ICONS.back + '</button>'; }
+  else if (state.view === 'flat') { title = t('flatx.title'); sub = flatState ? flatState.fileName : t('x.sub'); back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
   else if (state.view === 'product') { const m = MODELS.get(state.productId); title = m ? (m.name || m.code) : t('products.title'); sub = m ? (m.code || '') : ''; back = '<button class="back-btn" data-act="back">' + ICONS.back + '</button>'; }
   action = `<button class="icon-btn" data-act="lang">${getLang() === 'ar' ? 'EN' : 'ع'}</button>`;
   bar.innerHTML = `<div class="appbar-row">${back}<div style="flex:1;min-width:0"><div class="appbar-title">${esc(title)}</div><div class="appbar-sub">${esc(sub)}</div></div>${action}</div>`;
@@ -170,6 +171,7 @@ function render() {
   else if (state.view === 'products') v.innerHTML = viewProducts();
   else if (state.view === 'product') v.innerHTML = viewProduct(state.productId);
   else if (state.view === 'import') v.innerHTML = viewImport();
+  else if (state.view === 'flat') v.innerHTML = viewFlat();
   hydratePhotos(v);
   if (state.view === 'items') { const s = $('#searchInput'); if (s && state.q) { s.value = state.q; } }
 }
@@ -300,6 +302,7 @@ function viewItem(id) {
       [t('f.specs'), it.specs], [t('f.material'), it.material], [t('f.dimensions'), it.dimensions],
       [t('f.weight'), it.weight], [t('f.modelNo'), it.modelNo], [t('f.partNo'), it.partNo],
       [t('f.manufacturer'), it.manufacturer], [t('f.brand'), it.brand], [t('f.supplier'), it.supplier],
+      [t('f.cost'), it.cost],
       [t('f.countryOfOrigin'), it.countryOfOrigin]
     ]],
     ['detail.factory', [
@@ -358,7 +361,7 @@ function blankItem() {
   return {
     id: uid(), code: '', name: '', altName: '', description: '', category: '', subcategory: '',
     type: '', uom: '', status: 'active', specs: '', material: '', dimensions: '', weight: '',
-    modelNo: '', partNo: '', manufacturer: '', brand: '', supplier: '', countryOfOrigin: '',
+    modelNo: '', partNo: '', manufacturer: '', brand: '', supplier: '', cost: '', countryOfOrigin: '',
     department: '', machine: '', station: '', storageLocation: '', remarks: '',
     photoIds: [], installPhotoIds: [], createdAt: '', updatedAt: '', deleted: 0
   };
@@ -419,7 +422,7 @@ function viewForm() {
         <div class="field-row">${F('f.weight', 'weight', { value: it.weight })}${F('f.countryOfOrigin', 'countryOfOrigin', { value: it.countryOfOrigin })}</div>
         <div class="field-row">${F('f.modelNo', 'modelNo', { value: it.modelNo })}${F('f.partNo', 'partNo', { value: it.partNo })}</div>
         <div class="field-row">${F('f.manufacturer', 'manufacturer', { value: it.manufacturer })}${F('f.brand', 'brand', { value: it.brand })}</div>
-        ${F('f.supplier', 'supplier', { value: it.supplier })}
+        <div class="field-row">${F('f.supplier', 'supplier', { value: it.supplier })}${F('f.cost', 'cost', { value: it.cost, inputmode: 'decimal' })}</div>
       </div>
     </details>
     <details class="form-sec" open>
@@ -466,7 +469,7 @@ function collectForm() {
   const out = {};
   ['code', 'name', 'altName', 'description', 'category', 'subcategory', 'type', 'uom', 'status',
     'specs', 'material', 'dimensions', 'weight', 'modelNo', 'partNo', 'manufacturer', 'brand',
-    'supplier', 'countryOfOrigin', 'department', 'machine', 'station', 'storageLocation', 'remarks'
+    'supplier', 'cost', 'countryOfOrigin', 'department', 'machine', 'station', 'storageLocation', 'remarks'
   ].forEach((k) => { const el = f.elements[k]; out[k] = el ? el.value.trim() : ''; });
   return out;
 }
@@ -584,6 +587,12 @@ function viewSettings() {
       <input type="file" id="importInput" accept="application/json,.json" hidden>
     </div>
     <div class="sec-title"><span>${esc(t('x.section'))}</span></div>
+    <div class="card pad" style="margin-bottom:14px">
+      <div style="display:flex;align-items:center;gap:8px"><span style="width:18px;height:18px;display:inline-flex;color:var(--navy-2)">${ICONS.excel}</span><b style="font-size:14px">${esc(t('flatx.title'))}</b></div>
+      <div class="hint" style="margin:6px 0 10px">${esc(t('flatx.hint'))}</div>
+      <button class="btn block" data-act="flat-import">${esc(t('flatx.btn'))}</button>
+      <input type="file" id="flatExcelInput" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden>
+    </div>
     <div class="card pad">
       <button class="btn block" data-act="excel-import">${esc(t('x.import'))}</button>
       <div class="hint" style="margin:6px 0 14px">${esc(t('x.importHint'))}</div>
@@ -705,6 +714,7 @@ async function route() {
   else if (seg === 'categories') { state.view = 'categories'; }
   else if (seg === 'products' || seg === 'buses') { state.view = 'products'; }
   else if (seg === 'import') { state.view = 'import'; }
+  else if (seg === 'flat') { state.view = 'flat'; }
   else if (seg === 'product' || seg === 'bus') { state.view = 'product'; state.productId = decodeURIComponent(parts[1] || ''); }
   else if (seg === 'settings') { state.view = 'settings'; }
   else { state.view = 'dashboard'; }
@@ -812,6 +822,12 @@ function viewProducts() {
   <div class="searchbar">
     <div class="search">${ICONS.search}<input id="prodSearch" type="search" inputmode="search" autocomplete="off" placeholder="${esc(t('products.search'))}" value="${esc(state.pq)}" data-act="psearch"><button class="clear" data-act="clearProdSearch" aria-label="clear">×</button></div>
   </div>
+    <div class="card pad" style="margin-bottom:14px">
+      <div style="display:flex;align-items:center;gap:8px"><span style="width:18px;height:18px;display:inline-flex;color:var(--navy-2)">${ICONS.excel}</span><b style="font-size:14px">${esc(t('flatx.title'))}</b></div>
+      <div class="hint" style="margin:6px 0 10px">${esc(t('flatx.hint'))}</div>
+      <button class="btn block" data-act="flat-import">${esc(t('flatx.btn'))}</button>
+      <input type="file" id="flatExcelInput" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden>
+    </div>
   <div class="card pad" style="margin-bottom:12px">
     <div style="display:flex;align-items:center;gap:8px"><span style="width:18px;height:18px;display:inline-flex;color:var(--navy-2)">${ICONS.excel}</span><b style="font-size:14px">${esc(t('bulkx.title'))}</b></div>
     <div class="hint" style="margin:6px 0 10px">${esc(t('bulkx.hint'))}</div>
@@ -1136,6 +1152,7 @@ const FIELD_DEFS = [
   { key: 'manufacturer', ar: 'المصنّع', en: 'Manufacturer', aliases: ['manufacturer', 'maker', 'mfg', 'made by', 'المصنع', 'المصنّع', 'الشركة المصنعة', 'الماركة المصنعة'] },
   { key: 'brand', ar: 'الماركة', en: 'Brand', aliases: ['brand', 'trade mark', 'الماركة', 'العلامة التجارية', 'الماركه', 'ماركة'] },
   { key: 'supplier', ar: 'المورد', en: 'Supplier', aliases: ['supplier', 'vendor', 'seller', 'المورد', 'الموردون'] },
+  { key: 'cost', ar: 'التكلفة', en: 'Cost', aliases: ['cost', 'unit cost', 'cost price', 'standard cost', 'last cost', 'price', 'unit price', 'التكلفة', 'تكلفة', 'تكلفة الوحدة', 'السعر', 'سعر', 'اخر تكلفة'] },
   { key: 'countryOfOrigin', ar: 'بلد المنشأ', en: 'Country of origin', aliases: ['country of origin', 'origin', 'country', 'made in', 'بلد المنشأ', 'بلد المنشا', 'المنشأ', 'بلد'] },
   { key: 'department', ar: 'القسم', en: 'Department', aliases: ['department', 'dept', 'section', 'division', 'القسم', 'الإدارة', 'الادارة'] },
   { key: 'machine', ar: 'الماكينة', en: 'Machine', aliases: ['machine', 'equipment', 'asset', 'الماكينة', 'المعدة', 'المعدات', 'الماكينه'] },
@@ -1295,11 +1312,12 @@ function analyzeWorkbook(wb) {
   return sheets;
 }
 
-async function handleExcelFile(file) {
+async function handleExcelFile(file, opts) {
   if (!xlsxReady()) { toast(t('x.errLib')); return; }
   try {
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array', cellDates: false, codepage: 65001 });
+    if (!(opts && opts.itemsOnly) && await routeFlat(wb, file.name)) return;
     const sheets = analyzeWorkbook(wb);
     const usable = sheets.filter((s) => (s.out && s.out.length) || (s.errors && s.errors.length));
     if (!usable.length) { toast(t('x.errHeaders')); return; }
@@ -1955,6 +1973,7 @@ async function handleBulkFile(file) {
   try {
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array', cellDates: false, codepage: 65001 });
+    if (await routeFlat(wb, file.name)) return;
     const st = buildBulk(wb, file.name);
     if (!st.products.length && !st.errors.length) { toast(t('bulkx.empty')); return; }
     bulkState = st;
@@ -2065,6 +2084,417 @@ async function runBulkImport() {
   go('products');
 }
 
+/* ---------- one flat sheet: item master + BOM lines in the same rows ---------- */
+/* Columns, in this order: item code, description, UOM, category, supplier, cost, BOM code, rate. */
+const FLAT_COLS = [
+  { key: 'item', aliases: ['item', 'item code', 'itemcode', 'item no', 'itemno', 'code', 'material', 'material code', 'part', 'part no', 'part number', 'partno', 'component', 'component code', 'sku', 'كود الصنف', 'كود', 'الصنف', 'رقم الصنف', 'كود المادة', 'المادة', 'البند', 'رقم البند', 'كود القطعة', 'القطعة'] },
+  { key: 'description', aliases: ['description', 'desc', 'item description', 'item desc', 'item name', 'name', 'details', 'الوصف', 'وصف', 'وصف الصنف', 'اسم الصنف', 'الاسم', 'البيان', 'بيان', 'التفاصيل'] },
+  { key: 'uom', aliases: ['uom', 'unit', 'units', 'unit of measure', 'u/m', 'um', 'الوحدة', 'وحدة', 'وحدة القياس', 'الوحده', 'و م'] },
+  { key: 'category', aliases: ['category', 'cat', 'group', 'item category', 'item group', 'class', 'التصنيف', 'الفئة', 'فئة', 'المجموعة', 'مجموعة', 'تصنيف الصنف', 'مجموعة الصنف'] },
+  { key: 'supplier', aliases: ['supplier', 'vendor', 'seller', 'supp', 'المورد', 'الموردون', 'مورد'] },
+  { key: 'cost', aliases: ['cost', 'unit cost', 'cost price', 'standard cost', 'price', 'unit price', 'avg cost', 'average cost', 'last cost', 'التكلفة', 'تكلفة', 'تكلفة الوحدة', 'السعر', 'سعر', 'سعر الوحدة', 'متوسط التكلفة', 'اخر تكلفة'] },
+  { key: 'bomCode', aliases: ['bom code', 'bomcode', 'bom no', 'bom number', 'bom id', 'bom', 'product', 'product code', 'model', 'model code', 'كود ال BOM', 'كود BOM', 'كود القائمة', 'قائمة المكونات', 'كود المنتج', 'المنتج', 'الموديل', 'كود الموديل'] },
+  { key: 'rate', aliases: ['rate', 'qty', 'quantity', 'qnty', 'qnt', 'usage', 'qty per', 'الكمية', 'كمية', 'الكميه', 'العدد', 'عدد', 'المعدل', 'معدل'] }
+];
+const FLAT_ORDER = ['item', 'description', 'uom', 'category', 'supplier', 'cost', 'bomCode', 'rate'];
+const FLAT_LABEL = {
+  item: 'flatx.col.item', description: 'flatx.col.description', uom: 'flatx.col.uom', category: 'flatx.col.category',
+  supplier: 'flatx.col.supplier', cost: 'flatx.col.cost', bomCode: 'flatx.col.bom', rate: 'flatx.col.rate'
+};
+const FLAT_ALIAS = new Map();
+FLAT_COLS.forEach((c) => c.aliases.forEach((a) => { const n = normHeader(a); if (n && !FLAT_ALIAS.has(n)) FLAT_ALIAS.set(n, c.key); }));
+const FLAT_ALIAS_KEYS = Array.from(FLAT_ALIAS.keys()).sort((a, b) => b.length - a.length);
+let flatState = null;
+let flatResult = null;
+
+function flatKey(cell) {
+  const h = normHeader(cell);
+  if (!h) return null;
+  if (FLAT_ALIAS.has(h)) return FLAT_ALIAS.get(h);
+  let best = null, bestLen = 0;
+  for (const a of FLAT_ALIAS_KEYS) {
+    if (a.length < 3) continue;
+    if (h.includes(a) && a.length > bestLen) { best = FLAT_ALIAS.get(a); bestLen = a.length; }
+  }
+  return best;
+}
+
+function findFlatHeader(rows) {
+  let best = null;
+  const lim = Math.min(rows.length, 15);
+  for (let i = 0; i < lim; i++) {
+    const row = rows[i] || [];
+    const map = new Map();
+    row.forEach((c, idx) => { const k = flatKey(c); if (k && !map.has(k)) map.set(k, idx); });
+    if (!map.has('item')) continue;
+    if (map.size < 3) continue;
+    if (!best || map.size > best.map.size) best = { idx: i, map };
+  }
+  return best;
+}
+
+function flatNum(v) {
+  let s = String(v == null ? '' : v).trim()
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+    .replace(/\s/g, '');
+  if (!s) return NaN;
+  if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, '');
+  else if (s.includes(',')) {
+    const p = s.split(',');
+    s = (p.length === 2 && p[1].length <= 2) ? p[0] + '.' + p[1] : p.join('');
+  }
+  const n = Number(s);
+  return isFinite(n) ? n : NaN;
+}
+
+function analyzeFlat(sheetName, rows) {
+  const out = { sheetName, header: false, headerRow: -1, positional: false, cols: [], rows: [], errors: [], dups: 0, selfRefs: 0, noRate: 0, items: new Map(), boms: new Map() };
+  const fh = findFlatHeader(rows);
+  let map = new Map();
+  let dataStart = 0;
+  if (fh) {
+    out.header = true; out.headerRow = fh.idx; map = fh.map; dataStart = fh.idx + 1;
+  } else {
+    let width = 0;
+    rows.forEach((r) => { const w = (r || []).length; if (w > width) width = w; });
+    if (width < 8) return out;
+    out.positional = true;
+    FLAT_ORDER.forEach((k, i) => { if (i < width) map.set(k, i); });
+    dataStart = 0;
+  }
+  out.cols = FLAT_ORDER.filter((k) => map.has(k)).map((k) => ({
+    key: k, idx: map.get(k), label: out.header ? cleanCell((rows[out.headerRow] || [])[map.get(k)]) : ''
+  }));
+  const byCode = new Map();
+  Array.from(ITEMS.values()).forEach((it) => byCode.set(normalize(it.code), it));
+  const get = (raw, k) => (map.has(k) ? cleanCell(raw[map.get(k)]) : '');
+  for (let r = dataStart; r < rows.length; r++) {
+    const raw = rows[r] || [];
+    const excelRow = r + 1;
+    if (!raw.map(cleanCell).filter((x) => x !== '').length) continue;
+    const code = get(raw, 'item');
+    if (!code) {
+      if (FLAT_ORDER.some((k) => k !== 'item' && get(raw, k))) out.errors.push({ row: excelRow, msg: t('flatx.errNoCode') });
+      continue;
+    }
+    const desc = get(raw, 'description');
+    const uom = get(raw, 'uom');
+    const category = get(raw, 'category');
+    const supplier = get(raw, 'supplier');
+    const cost = get(raw, 'cost');
+    const bomCode = get(raw, 'bomCode');
+    const rateRaw = get(raw, 'rate');
+    const rate = flatNum(rateRaw);
+    const key = normalize(code);
+    let agg = out.items.get(key);
+    if (!agg) { agg = { code, description: '', uom: '', category: '', supplier: '', cost: '', rows: 0 }; out.items.set(key, agg); }
+    agg.rows++;
+    if (!agg.description && desc) agg.description = desc;
+    if (!agg.uom && uom) agg.uom = uom;
+    if (!agg.category && category) agg.category = category;
+    if (!agg.supplier && supplier) agg.supplier = supplier;
+    if (!agg.cost && cost) agg.cost = cost;
+    out.rows.push({ row: excelRow, code, description: desc, uom, category, supplier, cost, bomCode, rate: isFinite(rate) ? rate : null });
+    if (!bomCode) continue;
+    if (normalize(bomCode) === key) { out.selfRefs++; continue; }
+    const qty = (isFinite(rate) && rate > 0) ? rate : 1;
+    if (!(isFinite(rate) && rate > 0)) out.noRate++;
+    let b = out.boms.get(normalize(bomCode));
+    if (!b) { b = { code: bomCode, name: '', lines: new Map() }; out.boms.set(normalize(bomCode), b); }
+    const prev = b.lines.get(key);
+    if (prev) { prev.qty += qty; prev.dup++; out.dups++; continue; }
+    b.lines.set(key, { code, qty, uom, dup: 0 });
+  }
+  out.boms.forEach((b, k) => {
+    const it = byCode.get(k);
+    const fresh = out.items.get(k);
+    b.name = (it && (it.name || it.description)) || (fresh && fresh.description) || '';
+  });
+  return out;
+}
+
+async function prepareFlat(wb, fileName) {
+  if (!xlsxReady()) { toast(t('x.errLib')); return null; }
+  await loadAllBom();
+  const used = [];
+  for (const name of wb.SheetNames) {
+    let rows = [];
+    try { rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false }); } catch (e) { rows = []; }
+    if (!rows.length) continue;
+    const a = analyzeFlat(name, rows);
+    const hasBomCol = a.cols.some((c) => c.key === 'bomCode');
+    if (!a.rows.length && !a.errors.length) continue;
+    if (!a.positional && !(hasBomCol && a.cols.some((c) => c.key === 'item'))) continue;
+    used.push(a);
+  }
+  if (!used.length) return null;
+  const items = new Map();
+  const boms = new Map();
+  used.forEach((s) => {
+    s.items.forEach((v, k) => {
+      const prev = items.get(k);
+      if (!prev) { items.set(k, Object.assign({}, v)); return; }
+      prev.rows += v.rows;
+      ['description', 'uom', 'category', 'supplier', 'cost'].forEach((f) => { if (!prev[f] && v[f]) prev[f] = v[f]; });
+    });
+    s.boms.forEach((b, k) => {
+      const prev = boms.get(k);
+      if (!prev) { boms.set(k, { code: b.code, name: b.name, lines: new Map(b.lines) }); return; }
+      if (!prev.name && b.name) prev.name = b.name;
+      b.lines.forEach((l, lk) => {
+        const p = prev.lines.get(lk);
+        if (p) { p.qty += l.qty; p.dup += l.dup + 1; } else prev.lines.set(lk, l);
+      });
+    });
+  });
+  const byCode = new Map();
+  Array.from(ITEMS.values()).forEach((it) => byCode.set(normalize(it.code), it));
+  const modelByCode = new Map();
+  MODELS.forEach((m) => modelByCode.set(normalize(m.code), m));
+  let newItems = 0, existItems = 0;
+  items.forEach((v, k) => { if (byCode.has(k)) existItems++; else newItems++; });
+  const bomList = [];
+  let newBoms = 0, existBoms = 0, oldLines = 0, lineCount = 0;
+  boms.forEach((b, k) => {
+    const m = modelByCode.get(k) || null;
+    const old = m ? bomLines(m.id).length : 0;
+    lineCount += b.lines.size;
+    if (m) { existBoms++; oldLines += old; } else newBoms++;
+    bomList.push({ code: b.code, name: b.name || '', lines: b.lines.size, modelId: m ? m.id : null, oldLines: old, exists: !!m });
+  });
+  bomList.sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  const colKeys = [];
+  used.forEach((s) => s.cols.forEach((c) => { if (!colKeys.some((k) => k.key === c.key)) colKeys.push({ key: c.key, label: c.label }); }));
+  return {
+    fileName,
+    sheets: used.map((s) => ({ name: s.sheetName, rows: s.rows.length, errors: s.errors.length, header: s.header, positional: s.positional })),
+    cols: colKeys,
+    items, boms, bomList,
+    newItems, existItems, newBoms, existBoms, oldLines, lineCount,
+    rowCount: used.reduce((n, s) => n + s.rows.length, 0),
+    errors: [].concat(...used.map((s) => s.errors)),
+    dups: used.reduce((n, s) => n + s.dups, 0),
+    selfRefs: used.reduce((n, s) => n + s.selfRefs, 0),
+    noRate: used.reduce((n, s) => n + s.noRate, 0),
+    sample: (used[0].rows || []).slice(0, 12)
+  };
+}
+
+async function handleSheetFile(file) {
+  if (!xlsxReady()) { toast(t('x.errLib')); return; }
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false, codepage: 65001 });
+    const st = await prepareFlat(wb, file.name);
+    if (!st) { await handleExcelFile(file, { itemsOnly: true }); return; }
+    flatState = st; flatResult = null;
+    go('flat');
+  } catch (e) {
+    console.error('flat-sheet', e && (e.stack || e.message || e));
+    toast(t('x.errRead'));
+  }
+}
+
+async function routeFlat(wb, fileName) {
+  let hit = false;
+  for (const name of wb.SheetNames) {
+    let rows = [];
+    try { rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false }); } catch (e) { rows = []; }
+    if (!rows.length) continue;
+    const fh = findFlatHeader(rows);
+    if (fh && fh.map.has('bomCode') && fh.map.has('rate') && fh.map.has('item')) { hit = true; break; }
+    let width = 0;
+    rows.forEach((r) => { const w = (r || []).length; if (w > width) width = w; });
+    if (!fh && width >= 8) { hit = true; break; }
+  }
+  if (!hit) return false;
+  const st = await prepareFlat(wb, fileName);
+  if (!st) return false;
+  flatState = st; flatResult = null;
+  go('flat');
+  return true;
+}
+
+function viewFlat() {
+  if (flatResult) return viewFlatResult();
+  if (!flatState) {
+    return `<div class="empty"><div class="big">${esc(t('x.emptyTitle'))}</div><div class="sub">${esc(t('flatx.emptySub'))}</div>
+      <div style="margin-top:16px"><button class="btn" data-act="flat-import" style="max-width:260px;margin:0 auto">${esc(t('flatx.btn'))}</button></div></div>`;
+  }
+  const st = flatState;
+  const layout = st.sheets.map((s) => esc(s.name) + (s.positional ? ' (' + esc(t('flatx.layout.positional')) + ')' : '')).join(' · ');
+  const sample = st.sample.map((r) => `<div class="row" style="cursor:default">
+      <div class="thumb">${esc(String(r.code).slice(0, 2))}</div>
+      <div class="row-main"><div class="row-t mono">${esc(r.code)}</div>
+        <div class="row-s">${esc(r.description || '—')}${r.bomCode ? ' · BOM ' + esc(r.bomCode) : ''}${r.rate != null ? ' · ×' + esc(String(r.rate)) : ''}</div></div>
+      ${r.bomCode ? `<span class="tag st">${esc(r.bomCode)}</span>` : `<span class="tag off">${esc(t('flatx.itemOnly'))}</span>`}
+    </div>`).join('');
+  const replaced = st.bomList.filter((b) => b.exists);
+  const replacedList = replaced.slice(0, 15).map((b) => `<div class="row" style="cursor:default">
+      <div class="row-main"><div class="row-t mono">${esc(b.code)}</div><div class="row-s">${esc(b.name || '—')}</div></div>
+      <span class="tag warn">${esc(t('flatx.oldLines', { n: b.oldLines }))}</span>
+    </div>`).join('');
+  const errList = st.errors.slice(0, 20).map((e) => `<div class="row" style="cursor:default">
+      <span class="tag warn mono">${esc(t('x.row', { n: e.row }))}</span>
+      <div class="row-main"><div class="row-s" style="white-space:normal;color:var(--ink)">${esc(e.msg)}</div></div>
+    </div>`).join('');
+  return `
+  <div class="card pad" style="margin-bottom:12px">
+    <div class="kv"><div class="kv-k">${esc(t('x.file'))}</div><div class="kv-v mono">${esc(st.fileName)}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.sheet'))}</div><div class="kv-v">${layout}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.rows'))}</div><div class="kv-v mono">${st.rowCount}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.items'))}</div><div class="kv-v mono">${st.items.size}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.newItems'))}</div><div class="kv-v mono">${st.newItems}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.existItems'))}</div><div class="kv-v mono">${st.existItems}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.boms'))}</div><div class="kv-v mono">${st.boms.size}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.newBoms'))}</div><div class="kv-v mono">${st.newBoms}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.existBoms'))}</div><div class="kv-v mono">${st.existBoms}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.lines'))}</div><div class="kv-v mono">${st.lineCount}</div></div>
+    ${st.existBoms ? `<div class="kv"><div class="kv-k">${esc(t('flatx.oldTotal'))}</div><div class="kv-v mono" style="color:var(--warn)">${st.oldLines}</div></div>` : ''}
+    ${st.dups ? `<div class="kv"><div class="kv-k">${esc(t('flatx.dups'))}</div><div class="kv-v mono">${st.dups}</div></div>` : ''}
+    ${st.selfRefs ? `<div class="kv"><div class="kv-k">${esc(t('flatx.self'))}</div><div class="kv-v mono">${st.selfRefs}</div></div>` : ''}
+    ${st.noRate ? `<div class="kv"><div class="kv-k">${esc(t('flatx.noRate'))}</div><div class="kv-v mono">${st.noRate}</div></div>` : ''}
+    <div class="kv"><div class="kv-k">${esc(t('flatx.errors'))}</div><div class="kv-v mono" style="color:${st.errors.length ? 'var(--danger)' : 'var(--ok)'}">${st.errors.length}</div></div>
+  </div>
+  <div class="sec-title"><span>${esc(t('flatx.cols'))}</span></div>
+  <div class="card pad" style="line-height:2">${st.cols.map((c) => `<span class="tag st">${esc(c.label || t(FLAT_LABEL[c.key]))}</span>`).join(' ')}</div>
+  <div class="notice" style="margin-top:12px">${esc(t('flatx.replaceNote'))}</div>
+  <div class="notice info" style="margin-top:8px">${esc(t('flatx.fillNote'))}</div>
+  ${replaced.length ? `<div class="sec-title"><span>${esc(t('flatx.replaced'))}</span></div>
+    <div class="list">${replacedList}</div>
+    ${replaced.length > 15 ? `<div class="hint" style="margin-top:6px">${esc(t('flatx.more', { n: replaced.length - 15 }))}</div>` : ''}` : ''}
+  ${st.errors.length ? `<div class="sec-title"><span>${esc(t('x.errTitle'))}</span></div>
+    <div class="list">${errList}</div>
+    ${st.errors.length > 20 ? `<div class="hint" style="margin-top:6px">${esc(t('x.moreErr', { n: st.errors.length - 20 }))}</div>` : ''}
+    <div class="hint" style="margin-top:6px">${esc(t('x.errNote'))}</div>` : ''}
+  <div class="sec-title"><span>${esc(t('x.preview'))}</span></div>
+  <div class="list">${sample}</div>
+  <div style="display:flex;gap:10px;margin-top:16px">
+    <button class="btn ghost" data-act="flat-cancel" style="flex:0 0 auto;min-width:110px">${esc(t('common.cancel'))}</button>
+    <button class="btn" data-act="flat-run" ${st.rowCount ? '' : 'disabled'}>${esc(t('flatx.run', { n: st.items.size, b: st.boms.size }))}</button>
+  </div>`;
+}
+
+function viewFlatResult() {
+  const r = flatResult;
+  return `
+  <div class="card pad" style="margin-bottom:12px;text-align:center">
+    <div style="font-size:34px;font-weight:700;color:var(--navy)">${r.added + r.matched}</div>
+    <div style="color:var(--ink-2);font-size:13px">${esc(t('flatx.doneTitle'))}</div>
+  </div>
+  <div class="card pad">
+    <div class="kv"><div class="kv-k">${esc(t('flatx.addedN'))}</div><div class="kv-v mono">${r.added}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.matchedN'))}</div><div class="kv-v mono">${r.matched}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.filledN'))}</div><div class="kv-v mono">${r.filled}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.bomsBuilt'))}</div><div class="kv-v mono">${r.createdBoms + r.replacedBoms}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.bomsReplaced'))}</div><div class="kv-v mono">${r.replacedBoms}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.linesWritten'))}</div><div class="kv-v mono">${r.writtenLines}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('x.skippedN'))}</div><div class="kv-v mono" style="color:${r.errors.length ? 'var(--danger)' : 'var(--ok)'}">${r.errors.length}</div></div>
+  </div>
+  ${r.errors.length ? `<div class="list" style="margin-top:10px">${r.errors.slice(0, 20).map((e) => `<div class="row" style="cursor:default">
+      <span class="tag warn mono">${esc(t('x.row', { n: e.row }))}</span>
+      <div class="row-main"><div class="row-s" style="white-space:normal;color:var(--ink)">${esc(e.msg)}</div></div></div>`).join('')}</div>` : ''}
+  <div style="display:flex;gap:10px;margin-top:16px">
+    <button class="btn" data-act="flat-done">${esc(t('flatx.openProducts'))}</button>
+  </div>`;
+}
+
+async function runFlatImport() {
+  const st = flatState;
+  if (!st || !st.rowCount) return;
+  const now = new Date().toISOString();
+  const byCode = new Map();
+  Array.from(ITEMS.values()).forEach((it) => byCode.set(normalize(it.code), it));
+  const itemIdByKey = new Map();
+  const newCats = new Set();
+  let added = 0, matched = 0, filled = 0;
+  for (const [key, v] of st.items) {
+    const existing = byCode.get(key);
+    if (existing) {
+      const merged = Object.assign({}, existing);
+      let changed = false, gotField = false;
+      if (merged.deleted) { merged.deleted = 0; merged.deletedAt = null; changed = true; }
+      const fill = (f, val) => {
+        if (!val) return;
+        if (String(merged[f] == null ? '' : merged[f]).trim()) return;
+        merged[f] = val; changed = true; gotField = true;
+      };
+      fill('cost', v.cost); fill('supplier', v.supplier); fill('category', v.category);
+      fill('uom', v.uom); fill('description', v.description); fill('name', v.description);
+      if (changed) { merged.updatedAt = now; await DB.putRec('items', merged); ITEMS.set(merged.id, merged); byCode.set(key, merged); }
+      if (gotField) filled++;
+      matched++;
+      itemIdByKey.set(key, merged.id);
+      if (v.category) newCats.add(v.category);
+    } else {
+      const rec = Object.assign(blankItem(), {
+        id: uid(), createdAt: now, updatedAt: now, deleted: 0, deletedAt: null,
+        photoIds: [], installPhotoIds: [], attrs: {}
+      });
+      rec.code = v.code;
+      rec.name = v.description || v.code;
+      rec.description = v.description || '';
+      rec.uom = v.uom || '';
+      rec.category = v.category || '';
+      rec.supplier = v.supplier || '';
+      rec.cost = v.cost || '';
+      rec.status = 'active';
+      await DB.putRec('items', rec);
+      ITEMS.set(rec.id, rec);
+      byCode.set(key, rec);
+      itemIdByKey.set(key, rec.id);
+      added++;
+      if (v.category) newCats.add(v.category);
+    }
+  }
+  const existingCats = new Set(CATS.map((c) => c.name));
+  for (const c of newCats) {
+    if (!existingCats.has(c)) await DB.putRec('categories', { id: uid(), name: c, createdAt: now });
+  }
+  let createdBoms = 0, replacedBoms = 0, writtenLines = 0;
+  for (const b of st.bomList) {
+    let model = b.modelId ? MODELS.get(b.modelId) : null;
+    if (!model) model = Array.from(MODELS.values()).find((m) => normalize(m.code) === normalize(b.code)) || null;
+    if (!model) {
+      model = { id: uid(), code: b.code, name: b.name || '', customer: '', notes: '', createdAt: now, updatedAt: now, deleted: 0 };
+      createdBoms++;
+    } else {
+      model = Object.assign({}, model, { updatedAt: now, deleted: 0 });
+      if (!model.name && b.name) model.name = b.name;
+      replacedBoms++;
+    }
+    await DB.putRec('models', model);
+    MODELS.set(model.id, model);
+    const old = await loadBom(model.id);
+    for (const l of old) await DB.delRec('bom', l.id);
+    const src = st.boms.get(normalize(b.code));
+    const lines = [];
+    let sort = 0;
+    if (src) {
+      for (const [lk, l] of src.lines) {
+        const itemId = itemIdByKey.get(lk) || (byCode.get(lk) || {}).id;
+        if (!itemId) continue;
+        lines.push({
+          id: uid(), modelId: model.id, parentId: null, kind: 'item', itemId, label: '',
+          qty: l.qty, uom: l.uom || '', station: '', sort: ++sort, createdAt: now, updatedAt: now
+        });
+      }
+    }
+    if (lines.length) await DB.putMany('bom', lines);
+    writtenLines += lines.length;
+    await loadBom(model.id);
+  }
+  flatResult = {
+    added, matched, filled, createdBoms, replacedBoms, writtenLines,
+    errors: st.errors, dups: st.dups, selfRefs: st.selfRefs, noRate: st.noRate
+  };
+  flatState = null;
+  await reload();
+  toast(t('flatx.done', { a: added, u: matched, b: createdBoms + replacedBoms, l: writtenLines }));
+  render();
+}
+
 /* ---------- events ---------- */
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
@@ -2149,6 +2579,10 @@ document.addEventListener('click', async (e) => {
     ] });
   }
   else if (act === 'excel-import') { const inp = $('#excelInput'); if (inp) inp.click(); else { go('settings'); setTimeout(() => { const i2 = $('#excelInput'); if (i2) i2.click(); }, 150); } }
+  else if (act === 'flat-import') { const inp = $('#flatExcelInput'); if (inp) inp.click(); else { go('settings'); setTimeout(() => { const i2 = $('#flatExcelInput'); if (i2) i2.click(); }, 150); } }
+  else if (act === 'flat-run') { await runFlatImport(); }
+  else if (act === 'flat-cancel') { flatState = null; flatResult = null; go('settings'); }
+  else if (act === 'flat-done') { flatResult = null; state.pq = ''; go('products'); }
   else if (act === 'excel-template') { downloadTemplate(); }
   else if (act === 'excel-export') { exportItems(); }
   else if (act === 'exportbom') { exportBom(el.getAttribute('data-id') || state.productId); }
@@ -2229,6 +2663,7 @@ document.addEventListener('change', (e) => {
   }
   if (t2.id === 'importInput' && t2.files && t2.files[0]) { importBackup(t2.files[0]); t2.value = ''; }
   if (t2.id === 'excelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleExcelFile(f); }
+  if (t2.id === 'flatExcelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleSheetFile(f); }
   if (t2.id === 'bomExcelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleBomFile(f); }
   if (t2.id === 'bulkExcelInput' && t2.files && t2.files[0]) { const f = t2.files[0]; t2.value = ''; handleBulkFile(f); }
   if (t2.matches('[data-act="fcat"]')) { state.fCat = t2.value; state.limit = 40; $('#listArea').innerHTML = listHTML(); hydratePhotos($('#listArea')); }
