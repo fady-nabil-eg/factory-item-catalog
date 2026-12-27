@@ -573,6 +573,12 @@ function viewSettings() {
       <div class="kv"><div class="kv-k">${esc(t('set.schema'))}</div><div class="kv-v mono">v${DB.DB_VERSION}</div></div>
       <div class="kv"><div class="kv-k">${esc(t('common.items'))} · ${esc(t('detail.photos'))}</div><div class="kv-v mono">${esc(t('set.counts', { items: items.length, photos, cats: catOptions().length }))}</div></div>
     </div>
+    <div class="sec-title"><span>${esc(t('set.diag'))}</span></div>
+    <div class="card pad">
+      <div class="kv"><div class="kv-k">${esc(t('set.diagStore'))}</div><div class="kv-v mono">${esc(t('set.backend.' + DB.storageInfo().backend))}</div></div>
+      <div class="kv"><div class="kv-k">${esc(t('set.diagErr'))}</div><div class="kv-v mono" style="font-size:11.5px;word-break:break-word;text-align:left;direction:ltr">${esc(DB.storageInfo().error || LAST_JS_ERR || t('set.diagNone'))}</div></div>
+      <div class="hint" style="margin-top:6px">${esc(t('set.diagHint'))}</div>
+    </div>
     <div class="sec-title"><span>${esc(t('set.lang'))}</span></div>
     <div style="display:flex;gap:10px;margin-bottom:6px">
       <button class="btn ${getLang() === 'ar' ? '' : 'ghost'}" data-act="setlang" data-v="ar">العربية</button>
@@ -629,9 +635,11 @@ function blobToDataURL(blob) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
 }
 async function exportBackup() {
+  try {
   const data = await DB.exportAll();
   const photos = [];
   for (const p of data.photos) {
+    if (!p || !p.blob) continue;
     photos.push({ id: p.id, itemId: p.itemId, kind: p.kind, mime: p.mime, createdAt: p.createdAt, data: await blobToDataURL(p.blob) });
   }
   const payload = {
@@ -647,6 +655,10 @@ async function exportBackup() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast(t('set.exported'));
+  } catch (e) {
+    console.error('export-backup', e);
+    toast(t('set.exportErr'));
+  }
 }
 async function importBackup(file) {
   const text = await file.text();
@@ -698,6 +710,54 @@ function showModal({ title, body, actions = [], input = null }) {
   if (input) setTimeout(() => { const el = $('#modalInput'); if (el) el.focus(); }, 60);
 }
 
+/* ---------- boot failure, storage fallback ---------- */
+let LAST_JS_ERR = '';
+const STEP_LABEL = { lang: 'boot.step.lang', db: 'boot.step.db', seed: 'boot.step.seed', load: 'boot.step.load', render: 'boot.step.render', sw: 'boot.step.sw' };
+
+function describeErr(err, step) {
+  let name = '', msg = '';
+  if (err && typeof err === 'object') { name = err.name || ''; msg = err.message || ''; }
+  else if (err != null) { msg = String(err); }
+  const detail = [name, msg].filter(Boolean).join(': ') || t('boot.errUnknown');
+  const where = step && STEP_LABEL[step] ? ' · ' + t('boot.errWhere') + ': ' + t(STEP_LABEL[step]) : '';
+  return detail + where;
+}
+
+function bootFail(err, step) {
+  try { console.error('FIC boot failed at', step, err); } catch (e) {}
+  appEl.innerHTML = `<div class="boot" style="padding:24px;text-align:center">
+      <div class="boot-logo">!</div>
+      <div class="boot-txt" style="max-width:330px;line-height:1.75;color:var(--navy)">${esc(t('boot.errTitle'))}</div>
+      <div style="max-width:330px;margin-top:8px;font-size:12.5px;color:#4A5B72;line-height:1.6;word-break:break-word;direction:ltr;text-align:center">${esc(describeErr(err, step))}</div>
+      <div style="display:flex;gap:10px;margin-top:18px;width:100%;max-width:330px">
+        <button class="btn" id="ficRetry">${esc(t('boot.retry'))}</button>
+        <button class="btn ghost" id="ficRepair">${esc(t('boot.repair'))}</button>
+      </div>
+      <div class="hint" style="max-width:330px;margin-top:10px">${esc(t('boot.repairHint'))}</div>
+    </div>`;
+  const r = document.getElementById('ficRetry');
+  if (r) r.onclick = () => location.reload();
+  const f = document.getElementById('ficRepair');
+  if (f) f.onclick = () => { if (window.__ficRepair) window.__ficRepair(); };
+}
+
+async function repairAndReload() {
+  try { if ('serviceWorker' in navigator) { const rs = await navigator.serviceWorker.getRegistrations(); for (const r of rs) await r.unregister(); } } catch (e) {}
+  try { if (window.caches) { const ks = await caches.keys(); for (const k of ks) await caches.delete(k); } } catch (e) {}
+  location.replace(location.pathname + '?r=' + Date.now());
+}
+
+function showStorageBanner(info) {
+  const el = document.createElement('div');
+  el.className = 'notice';
+  el.style.cssText = 'background:#FFF4E5;color:#7A4B00;border:1px solid #F0D6A8;border-radius:10px;margin:0 0 10px;font-size:12px;line-height:1.6';
+  el.textContent = info.backend === 'local' ? t('boot.fallbackLocal') : t('boot.fallbackMem');
+  document.body.insertBefore(el, document.body.firstChild);
+}
+
+window.addEventListener('error', (e) => { try { LAST_JS_ERR = describeErr(e.error || e.message, ''); } catch (x) {} });
+window.addEventListener('unhandledrejection', (e) => { try { LAST_JS_ERR = describeErr(e.reason, ''); } catch (x) {} });
+
 /* ---------- routing ---------- */
 function go(path) {
   const h = '#/' + path;
@@ -728,23 +788,13 @@ async function route() {
 
 /* ---------- products & BOM ---------- */
 async function loadBom(modelId) {
-  const db = await DB.openDB();
-  const lines = await new Promise((res, rej) => {
-    const r = db.transaction('bom', 'readonly').objectStore('bom').index('modelId').getAll(modelId);
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
+  const lines = await DB.getBomByModel(modelId);
   BOM.set(modelId, lines);
   return lines;
 }
 const bomLines = (modelId) => BOM.get(modelId) || [];
 async function loadAllBom() {
-  const db = await DB.openDB();
-  const all = await new Promise((res, rej) => {
-    const r = db.transaction('bom', 'readonly').objectStore('bom').getAll();
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
+  const all = await DB.getAllBom();
   BOM.clear();
   for (const l of all) {
     const arr = BOM.get(l.modelId) || [];
@@ -2685,19 +2735,32 @@ async function setLanguage(l) {
 
 /* ---------- boot ---------- */
 async function boot() {
-  setLang(localStorage.getItem('fic.lang') || 'ar');
-  await DB.openDB();
-  await seedIfEmpty();
-  await seedBuses();
-  await reload();
-  renderShell();
-  window.addEventListener('hashchange', route);
-  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
-  route();
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  window.__ficRepair = repairAndReload;
+  let step = 'lang';
+  try {
+    let lang = 'ar';
+    try { lang = localStorage.getItem('fic.lang') || 'ar'; } catch (e) {}
+    setLang(lang);
+    step = 'db';
+    await DB.openDB();
+    step = 'seed';
+    try { await seedIfEmpty(); await seedBuses(); } catch (e) { try { console.error('FIC seed', e); } catch (x) {} }
+    step = 'load';
+    await reload();
+    step = 'render';
+    renderShell();
+    window.addEventListener('hashchange', route);
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
+    route();
+    window.__ficBooted = true;
+    const info = DB.storageInfo();
+    if (info.backend !== 'idb') showStorageBanner(info);
+    step = 'sw';
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').then((reg) => { try { reg.update(); } catch (e) {} }).catch(() => {});
+    }
+  } catch (err) {
+    bootFail(err, step);
   }
 }
-boot().catch((err) => {
-  appEl.innerHTML = '<div class="boot"><div class="boot-logo">!</div><div class="boot-txt">' + esc(String(err && err.message || err)) + '</div></div>';
-});
+boot();
