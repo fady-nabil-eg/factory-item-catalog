@@ -2198,23 +2198,69 @@ function flatNum(v) {
   return isFinite(n) ? n : NaN;
 }
 
-function analyzeFlat(sheetName, rows) {
-  const out = { sheetName, header: false, headerRow: -1, positional: false, cols: [], rows: [], errors: [], dups: 0, selfRefs: 0, noRate: 0, items: new Map(), boms: new Map() };
+/* A column that is not a known field is a product column when it carries numbers:
+   header = product name, cell = this item's rate inside that product. */
+function numericColumn(rows, start, idx, sample) {
+  let seen = 0, num = 0;
+  const end = Math.min(rows.length, start + (sample || 600));
+  for (let r = start; r < end; r++) {
+    const v = cleanCell((rows[r] || [])[idx]);
+    if (v === '') continue;
+    seen++;
+    const n = flatNum(v);
+    if (isFinite(n) && n > 0 && n <= 1000000) num++;
+    if (seen >= 40) break;
+  }
+  return seen > 0 && num > 0 && num >= Math.ceil(seen * 0.7);
+}
+
+function flatLayout(rows) {
   const fh = findFlatHeader(rows);
   let map = new Map();
   let dataStart = 0;
-  if (fh) {
-    out.header = true; out.headerRow = fh.idx; map = fh.map; dataStart = fh.idx + 1;
-  } else {
-    let width = 0;
-    rows.forEach((r) => { const w = (r || []).length; if (w > width) width = w; });
-    if (width < 8) return out;
-    out.positional = true;
-    FLAT_ORDER.forEach((k, i) => { if (i < width) map.set(k, i); });
+  let positional = false;
+  if (fh) { map = fh.map; dataStart = fh.idx + 1; }
+  else {
+    let w = 0;
+    rows.forEach((r) => { const n = (r || []).length; if (n > w) w = n; });
+    if (w < 6) return null;
+    positional = true;
+    FLAT_ORDER.forEach((k, i) => { if (i < w) map.set(k, i); });
     dataStart = 0;
   }
+  if (!map.has('item')) return null;
+  let width = 0;
+  rows.forEach((r) => { const n = (r || []).length; if (n > width) width = n; });
+  const header = fh ? (rows[fh.idx] || []) : [];
+  const known = new Set(Array.from(map.values()));
+  const productCols = [];
+  const attrCols = [];
+  for (let idx = 0; idx < width; idx++) {
+    if (known.has(idx)) continue;
+    const label = fh ? cleanCell(header[idx]) : '';
+    if (!label) continue;
+    if (numericColumn(rows, dataStart, idx)) productCols.push({ idx, label });
+    else attrCols.push({ idx, label });
+  }
+  return { fh, map, dataStart, positional, header, productCols, attrCols };
+}
+
+function analyzeFlat(sheetName, rows) {
+  const out = {
+    sheetName, header: false, headerRow: -1, positional: false, cols: [], productCols: [], attrCols: [],
+    rows: [], errors: [], dups: 0, selfRefs: 0, noRate: 0, items: new Map(), boms: new Map()
+  };
+  const lay = flatLayout(rows);
+  if (!lay) return out;
+  const map = lay.map;
+  const dataStart = lay.dataStart;
+  out.header = !!lay.fh;
+  out.headerRow = lay.fh ? lay.fh.idx : -1;
+  out.positional = lay.positional;
+  out.productCols = lay.productCols;
+  out.attrCols = lay.attrCols;
   out.cols = FLAT_ORDER.filter((k) => map.has(k)).map((k) => ({
-    key: k, idx: map.get(k), label: out.header ? cleanCell((rows[out.headerRow] || [])[map.get(k)]) : ''
+    key: k, idx: map.get(k), label: lay.header ? cleanCell(lay.header[map.get(k)]) : ''
   }));
   const byCode = new Map();
   Array.from(ITEMS.values()).forEach((it) => byCode.set(normalize(it.code), it));
@@ -2225,7 +2271,10 @@ function analyzeFlat(sheetName, rows) {
     if (!raw.map(cleanCell).filter((x) => x !== '').length) continue;
     const code = get(raw, 'item');
     if (!code) {
-      if (FLAT_ORDER.some((k) => k !== 'item' && get(raw, k))) out.errors.push({ row: excelRow, msg: t('flatx.errNoCode') });
+      const other = FLAT_ORDER.some((k) => k !== 'item' && get(raw, k))
+        || out.productCols.some((pc) => cleanCell(raw[pc.idx]) !== '')
+        || out.attrCols.some((ac) => cleanCell(raw[ac.idx]) !== '');
+      if (other) out.errors.push({ row: excelRow, msg: t('flatx.errNoCode') });
       continue;
     }
     const desc = get(raw, 'description');
@@ -2238,25 +2287,40 @@ function analyzeFlat(sheetName, rows) {
     const rate = flatNum(rateRaw);
     const key = normalize(code);
     let agg = out.items.get(key);
-    if (!agg) { agg = { code, description: '', uom: '', category: '', supplier: '', cost: '', rows: 0 }; out.items.set(key, agg); }
+    if (!agg) { agg = { code, description: '', uom: '', category: '', supplier: '', cost: '', attrs: {}, rows: 0 }; out.items.set(key, agg); }
     agg.rows++;
     if (!agg.description && desc) agg.description = desc;
     if (!agg.uom && uom) agg.uom = uom;
     if (!agg.category && category) agg.category = category;
     if (!agg.supplier && supplier) agg.supplier = supplier;
     if (!agg.cost && cost) agg.cost = cost;
+    out.attrCols.forEach((ac) => { const v = cleanCell(raw[ac.idx]); if (v && !agg.attrs[ac.label]) agg.attrs[ac.label] = v; });
     out.rows.push({ row: excelRow, code, description: desc, uom, category, supplier, cost, bomCode, rate: isFinite(rate) ? rate : null });
-    if (!bomCode) continue;
-    if (normalize(bomCode) === key) { out.selfRefs++; continue; }
-    const qty = (isFinite(rate) && rate > 0) ? rate : 1;
-    if (!(isFinite(rate) && rate > 0)) out.noRate++;
-    let b = out.boms.get(normalize(bomCode));
-    if (!b) { b = { code: bomCode, name: '', lines: new Map() }; out.boms.set(normalize(bomCode), b); }
-    const prev = b.lines.get(key);
-    if (prev) { prev.qty += qty; prev.dup++; out.dups++; continue; }
-    b.lines.set(key, { code, qty, uom, dup: 0 });
+    if (bomCode) {
+      if (normalize(bomCode) === key) { out.selfRefs++; continue; }
+      const qty = (isFinite(rate) && rate > 0) ? rate : 1;
+      if (!(isFinite(rate) && rate > 0)) out.noRate++;
+      let b = out.boms.get(normalize(bomCode));
+      if (!b) { b = { code: bomCode, name: '', lines: new Map(), fromColumn: false }; out.boms.set(normalize(bomCode), b); }
+      const prev = b.lines.get(key);
+      if (prev) { prev.qty += qty; prev.dup++; out.dups++; continue; }
+      b.lines.set(key, { code, qty, uom, dup: 0 });
+      continue;
+    }
+    for (const pc of out.productCols) {
+      const v = cleanCell(raw[pc.idx]);
+      if (v === '') continue;
+      const q = flatNum(v);
+      if (!isFinite(q) || q <= 0) { out.noRate++; continue; }
+      let b = out.boms.get(normalize(pc.label));
+      if (!b) { b = { code: pc.label, name: pc.label, lines: new Map(), fromColumn: true }; out.boms.set(normalize(pc.label), b); }
+      const prev = b.lines.get(key);
+      if (prev) { prev.qty += q; prev.dup++; out.dups++; continue; }
+      b.lines.set(key, { code, qty: q, uom, dup: 0 });
+    }
   }
   out.boms.forEach((b, k) => {
+    if (b.fromColumn) return;
     const it = byCode.get(k);
     const fresh = out.items.get(k);
     b.name = (it && (it.name || it.description)) || (fresh && fresh.description) || '';
@@ -2273,9 +2337,10 @@ async function prepareFlat(wb, fileName) {
     try { rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false }); } catch (e) { rows = []; }
     if (!rows.length) continue;
     const a = analyzeFlat(name, rows);
-    const hasBomCol = a.cols.some((c) => c.key === 'bomCode');
     if (!a.rows.length && !a.errors.length) continue;
-    if (!a.positional && !(hasBomCol && a.cols.some((c) => c.key === 'item'))) continue;
+    const hasItem = a.cols.some((c) => c.key === 'item');
+    const hasBom = a.cols.some((c) => c.key === 'bomCode') || a.cols.some((c) => c.key === 'rate');
+    if (!a.positional && !(hasItem && (hasBom || a.productCols.length))) continue;
     used.push(a);
   }
   if (!used.length) return null;
@@ -2287,10 +2352,11 @@ async function prepareFlat(wb, fileName) {
       if (!prev) { items.set(k, Object.assign({}, v)); return; }
       prev.rows += v.rows;
       ['description', 'uom', 'category', 'supplier', 'cost'].forEach((f) => { if (!prev[f] && v[f]) prev[f] = v[f]; });
+      Object.keys(v.attrs || {}).forEach((a) => { if (!prev.attrs[a]) prev.attrs[a] = v.attrs[a]; });
     });
     s.boms.forEach((b, k) => {
       const prev = boms.get(k);
-      if (!prev) { boms.set(k, { code: b.code, name: b.name, lines: new Map(b.lines) }); return; }
+      if (!prev) { boms.set(k, { code: b.code, name: b.name, fromColumn: b.fromColumn, lines: new Map(b.lines) }); return; }
       if (!prev.name && b.name) prev.name = b.name;
       b.lines.forEach((l, lk) => {
         const p = prev.lines.get(lk);
@@ -2311,15 +2377,23 @@ async function prepareFlat(wb, fileName) {
     const old = m ? bomLines(m.id).length : 0;
     lineCount += b.lines.size;
     if (m) { existBoms++; oldLines += old; } else newBoms++;
-    bomList.push({ code: b.code, name: b.name || '', lines: b.lines.size, modelId: m ? m.id : null, oldLines: old, exists: !!m });
+    bomList.push({ code: b.code, name: b.name || '', lines: b.lines.size, modelId: m ? m.id : null, oldLines: old, exists: !!m, fromColumn: !!b.fromColumn });
   });
   bomList.sort((a, b) => String(a.code).localeCompare(String(b.code)));
   const colKeys = [];
   used.forEach((s) => s.cols.forEach((c) => { if (!colKeys.some((k) => k.key === c.key)) colKeys.push({ key: c.key, label: c.label }); }));
+  const prodCols = [];
+  used.forEach((s) => s.productCols.forEach((pc) => { if (!prodCols.some((x) => x.label === pc.label)) prodCols.push({ label: pc.label }); }));
+  const attrCols = [];
+  used.forEach((s) => s.attrCols.forEach((ac) => { if (!attrCols.some((x) => x.label === ac.label)) attrCols.push({ label: ac.label }); }));
+  prodCols.forEach((pc) => {
+    const b = boms.get(normalize(pc.label));
+    pc.lines = b ? b.lines.size : 0;
+  });
   return {
     fileName,
     sheets: used.map((s) => ({ name: s.sheetName, rows: s.rows.length, errors: s.errors.length, header: s.header, positional: s.positional })),
-    cols: colKeys,
+    cols: colKeys, productCols: prodCols, attrCols,
     items, boms, bomList,
     newItems, existItems, newBoms, existBoms, oldLines, lineCount,
     rowCount: used.reduce((n, s) => n + s.rows.length, 0),
@@ -2353,10 +2427,16 @@ async function routeFlat(wb, fileName) {
     try { rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false }); } catch (e) { rows = []; }
     if (!rows.length) continue;
     const fh = findFlatHeader(rows);
-    if (fh && fh.map.has('bomCode') && fh.map.has('rate') && fh.map.has('item')) { hit = true; break; }
-    let width = 0;
-    rows.forEach((r) => { const w = (r || []).length; if (w > width) width = w; });
-    if (!fh && width >= 8) { hit = true; break; }
+    if (fh && fh.map.has('item') && fh.map.has('bomCode') && fh.map.has('rate')) { hit = true; break; }
+    if (fh && fh.map.has('item')) {
+      const lay = flatLayout(rows);
+      if (lay && lay.productCols.length >= 2) { hit = true; break; }
+    }
+    if (!fh) {
+      let width = 0;
+      rows.forEach((r) => { const w = (r || []).length; if (w > width) width = w; });
+      if (width >= 8) { hit = true; break; }
+    }
   }
   if (!hit) return false;
   const st = await prepareFlat(wb, fileName);
@@ -2380,6 +2460,10 @@ function viewFlat() {
         <div class="row-s">${esc(r.description || '—')}${r.bomCode ? ' · BOM ' + esc(r.bomCode) : ''}${r.rate != null ? ' · ×' + esc(String(r.rate)) : ''}</div></div>
       ${r.bomCode ? `<span class="tag st">${esc(r.bomCode)}</span>` : `<span class="tag off">${esc(t('flatx.itemOnly'))}</span>`}
     </div>`).join('');
+  const prodList = st.productCols.slice(0, 20).map((pc) => `<div class="row" style="cursor:default">
+      <div class="row-main"><div class="row-t mono">${esc(pc.label)}</div></div>
+      <span class="tag st">${esc(t('products.linesCount', { n: pc.lines }))}</span>
+    </div>`).join('');
   const replaced = st.bomList.filter((b) => b.exists);
   const replacedList = replaced.slice(0, 15).map((b) => `<div class="row" style="cursor:default">
       <div class="row-main"><div class="row-t mono">${esc(b.code)}</div><div class="row-s">${esc(b.name || '—')}</div></div>
@@ -2397,6 +2481,7 @@ function viewFlat() {
     <div class="kv"><div class="kv-k">${esc(t('flatx.items'))}</div><div class="kv-v mono">${st.items.size}</div></div>
     <div class="kv"><div class="kv-k">${esc(t('flatx.newItems'))}</div><div class="kv-v mono">${st.newItems}</div></div>
     <div class="kv"><div class="kv-k">${esc(t('flatx.existItems'))}</div><div class="kv-v mono">${st.existItems}</div></div>
+    <div class="kv"><div class="kv-k">${esc(t('flatx.productCols'))}</div><div class="kv-v mono">${st.productCols.length}</div></div>
     <div class="kv"><div class="kv-k">${esc(t('flatx.boms'))}</div><div class="kv-v mono">${st.boms.size}</div></div>
     <div class="kv"><div class="kv-k">${esc(t('flatx.newBoms'))}</div><div class="kv-v mono">${st.newBoms}</div></div>
     <div class="kv"><div class="kv-k">${esc(t('flatx.existBoms'))}</div><div class="kv-v mono">${st.existBoms}</div></div>
@@ -2409,6 +2494,12 @@ function viewFlat() {
   </div>
   <div class="sec-title"><span>${esc(t('flatx.cols'))}</span></div>
   <div class="card pad" style="line-height:2">${st.cols.map((c) => `<span class="tag st">${esc(c.label || t(FLAT_LABEL[c.key]))}</span>`).join(' ')}</div>
+  ${st.productCols.length ? `<div class="sec-title"><span>${esc(t('flatx.productCols'))} · ${st.productCols.length}</span></div>
+    <div class="list">${prodList}</div>
+    ${st.productCols.length > 20 ? `<div class="hint" style="margin-top:6px">${esc(t('flatx.more', { n: st.productCols.length - 20 }))}</div>` : ''}
+    <div class="hint" style="margin-top:6px">${esc(t('flatx.productNote'))}</div>` : ''}
+  ${st.attrCols.length ? `<div class="sec-title"><span>${esc(t('flatx.attrCols'))}</span></div>
+    <div class="card pad"><div style="line-height:2">${st.attrCols.map((a) => `<span class="tag">${esc(a.label)}</span>`).join(' ')}</div></div>` : ''}
   <div class="notice" style="margin-top:12px">${esc(t('flatx.replaceNote'))}</div>
   <div class="notice info" style="margin-top:8px">${esc(t('flatx.fillNote'))}</div>
   ${replaced.length ? `<div class="sec-title"><span>${esc(t('flatx.replaced'))}</span></div>
@@ -2472,6 +2563,12 @@ async function runFlatImport() {
       };
       fill('cost', v.cost); fill('supplier', v.supplier); fill('category', v.category);
       fill('uom', v.uom); fill('description', v.description); fill('name', v.description);
+      if (v.attrs && Object.keys(v.attrs).length) {
+        const attrs = Object.assign({}, merged.attrs || {});
+        let gotAttr = false;
+        Object.keys(v.attrs).forEach((a) => { if (!attrs[a]) { attrs[a] = v.attrs[a]; gotAttr = true; } });
+        if (gotAttr) { merged.attrs = attrs; changed = true; }
+      }
       if (changed) { merged.updatedAt = now; await DB.putRec('items', merged); ITEMS.set(merged.id, merged); byCode.set(key, merged); }
       if (gotField) filled++;
       matched++;
@@ -2489,6 +2586,7 @@ async function runFlatImport() {
       rec.category = v.category || '';
       rec.supplier = v.supplier || '';
       rec.cost = v.cost || '';
+      rec.attrs = Object.assign({}, v.attrs || {});
       rec.status = 'active';
       await DB.putRec('items', rec);
       ITEMS.set(rec.id, rec);
