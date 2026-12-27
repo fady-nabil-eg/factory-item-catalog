@@ -286,6 +286,9 @@ function kv(k, v) {
   if (!v) return '';
   return `<div class="kv"><div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div></div>`;
 }
+function addTile(inputId, kind) {
+  return `<label class="add-photo">${ICONS.photo}<span>${esc(t('form.photoAdd'))}</span><input type="file" id="${inputId}" data-kind="${kind}" accept="image/*" multiple hidden></label>`;
+}
 function viewItem(id) {
   const it = ITEMS.get(id);
   if (!it) return `<div class="empty"><div class="big">${esc(t('items.empty'))}</div></div>`;
@@ -293,25 +296,17 @@ function viewItem(id) {
   const heroHTML = hero ? `<div class="detail-hero" data-photo="${esc(hero)}"></div>` : `<div class="detail-hero">${esc(itemLabel(it).slice(0, 2))}</div>`;
   const photos = (it.photoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delphoto" data-id="${esc(p)}" data-item="${esc(it.id)}">×</button></figure>`).join('');
   const inst = (it.installPhotoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delphoto" data-id="${esc(p)}" data-item="${esc(it.id)}">×</button></figure>`).join('');
+  const fieldRows = (g) => fieldsOf(g).map((f) => [fieldLabel(f), it[f.key]]);
   const sections = [
-    ['detail.basic', [
-      [t('f.description'), it.description], [t('f.type'), it.type], [t('f.uom'), it.uom],
-      [t('f.created'), it.createdAt ? fmtDate(it.createdAt) : ''], [t('f.updated'), it.updatedAt ? fmtDate(it.updatedAt) : '']
-    ]],
-    ['detail.tech', [
-      [t('f.specs'), it.specs], [t('f.material'), it.material], [t('f.dimensions'), it.dimensions],
-      [t('f.weight'), it.weight], [t('f.modelNo'), it.modelNo], [t('f.partNo'), it.partNo],
-      [t('f.manufacturer'), it.manufacturer], [t('f.brand'), it.brand], [t('f.supplier'), it.supplier],
-      [t('f.cost'), it.cost],
-      [t('f.countryOfOrigin'), it.countryOfOrigin]
-    ]],
-    ['detail.factory', [
-      [t('f.department'), it.department], [t('f.machine'), it.machine], [t('f.station'), it.station],
-      [t('f.storageLocation'), it.storageLocation], [t('f.remarks'), it.remarks]
-    ]]
+    ['detail.basic', fieldRows('basic').concat([
+      [t('f.created'), it.createdAt ? fmtDate(it.createdAt) : ''],
+      [t('f.updated'), it.updatedAt ? fmtDate(it.updatedAt) : '']
+    ])],
+    ['detail.tech', fieldRows('tech')],
+    ['detail.factory', fieldRows('factory')]
   ];
   const isBlank = (v) => String(v == null ? '' : v).trim() === '';
-  const missing = sections.reduce((n, [, rows]) => n + rows.filter(([, v]) => isBlank(v)).length, 0);
+  const missing = FIELD_DEFS.reduce((n, f) => n + (isBlank(it[f.key]) ? 1 : 0), 0);
   return `
   ${it.deleted ? `<div class="notice">${esc(t('detail.deletedNotice'))}</div>` : ''}
   <div class="detail-head">
@@ -332,9 +327,9 @@ function viewItem(id) {
   ${it.attrs && Object.keys(it.attrs).length ? `<div class="sec-title"><span>${esc(t('x.attrs'))}</span></div>
   <div class="card pad">${Object.entries(it.attrs).map(([k, v]) => kvE(k, String(v))).join('')}</div>` : ''}
   <div class="sec-title"><span>${esc(t('detail.photos'))}</span></div>
-  <div class="photo-grid">${photos || `<div class="photo-grid-empty" style="grid-column:span 3;color:var(--ink-3);font-size:13px">${esc(t('detail.noPhotos'))}</div>`}</div>
+  <div class="photo-grid">${photos}${addTile('detailPhotoItem', 'item')}</div>
   <div class="sec-title"><span>${esc(t('detail.install'))}</span></div>
-  <div class="photo-grid">${inst || `<div style="grid-column:span 3;color:var(--ink-3);font-size:13px">${esc(t('detail.noPhotos'))}</div>`}</div>
+  <div class="photo-grid">${inst}${addTile('detailPhotoInstall', 'install')}</div>
   <div class="sec-title"><span>${esc(t('item.usedIn'))}</span></div>
   <div id="usedIn" class="list" style="padding:12px"><div style="color:var(--ink-3);font-size:13px">…</div></div>
   <div class="sep"></div>
@@ -344,6 +339,101 @@ function viewItem(id) {
       ? `<button class="btn ghost" data-act="restore" data-id="${esc(it.id)}">${esc(t('common.restore'))}</button>`
       : `<button class="btn danger" data-act="delete" data-id="${esc(it.id)}">${esc(t('common.delete'))}</button>`}
   </div>`;
+}
+
+/* ============================================================
+   الحقول / Fields — كل حقل بيتعرّف هنا بسطر واحد.
+   To add one field later: add ONE line to FIELD_DEFS below with
+   key, ar, en, aliases, group ('basic'|'tech'|'factory') and
+   optional control ('text'|'textarea'|'select'), half:true
+   (two per row), required:true, hintKey, errKey.
+   What happens by itself: the add/edit form, the item page, the
+   Excel template and the export all show the new field, and the
+   BOM/Excel import fills it whenever a sheet column header matches
+   one of its aliases. No other file needs to change.
+   ============================================================ */
+const FIELD_DEFS = [
+  { key: 'code', ar: 'كود الصنف', en: 'Item code', aliases: ['code', 'item code', 'itemcode', 'item no', 'itemno', 'item', 'sku', 'part code', 'material code', 'كود الصنف', 'الكود', 'كود', 'رقم الصنف', 'رقم البند', 'كود المنتج', 'كود المادة', 'الكود الكود'], group:'basic', required:true, errKey:'form.errCode', hintKey:'f.codeHint', ph:'RM-0001' },
+  { key: 'name', ar: 'اسم الصنف', en: 'Item name', aliases: ['name', 'item name', 'itemname', 'part name', 'partname', 'item', 'اسم الصنف', 'اسم', 'الاسم', 'الصنف', 'البيان', 'بيان', 'وصف الصنف', 'المادة', 'الخامة'], group:'basic', required:true, errKey:'form.errName' },
+  { key: 'altName', ar: 'اسم بديل', en: 'Alternative name', aliases: ['alternative name', 'alt name', 'altname', 'english name', 'name en', 'english', 'اسم بديل', 'الاسم البديل', 'الاسم بالانجليزي', 'الاسم الانجليزي'], group:'basic' },
+  { key: 'description', ar: 'الوصف', en: 'Description', aliases: ['description', 'desc', 'details', 'long text', 'الوصف', 'وصف', 'تفاصيل', 'الشرح'], group:'basic', control:'textarea' },
+  { key: 'category', ar: 'التصنيف', en: 'Category', aliases: ['category', 'group', 'main category', 'class', 'type of item', 'التصنيف', 'الفئة', 'المجموعة', 'فئة', 'البند'], group:'basic', half:true, list:'catList' },
+  { key: 'subcategory', ar: 'تصنيف فرعي', en: 'Subcategory', aliases: ['subcategory', 'sub category', 'sub-category', 'sub group', 'تصنيف فرعي', 'التصنيف الفرعي', 'فئة فرعية', 'مجموعة فرعية'], group:'basic', half:true },
+  { key: 'type', ar: 'النوع', en: 'Item type', aliases: ['type', 'item type', 'itemtype', 'kind', 'النوع', 'نوع الصنف', 'نوع'], group:'basic', half:true },
+  { key: 'uom', ar: 'وحدة القياس', en: 'UOM', aliases: ['uom', 'unit', 'units', 'unit of measure', 'measure', 'وحدة القياس', 'الوحدة', 'وحدة', 'الوحده'], group:'basic', half:true, ph:'قطعة / متر / كجم' },
+  { key: 'status', ar: 'الحالة', en: 'Status', aliases: ['status', 'state', 'active', 'الحالة', 'الوضع', 'حالة الصنف'], group:'basic', control:'select', options:[{v:'active',k:'items.active'},{v:'inactive',k:'items.inactive'}] },
+  { key: 'specs', ar: 'المواصفات الفنية', en: 'Specifications', aliases: ['specifications', 'specs', 'spec', 'technical specs', 'technical', 'المواصفات الفنية', 'المواصفات', 'مواصفات', 'المواصفه'], group:'tech', control:'textarea' },
+  { key: 'material', ar: 'الخامة', en: 'Material', aliases: ['material', 'made of', 'الخامة', 'المادة', 'المواد', 'خامة'], group:'tech', half:true },
+  { key: 'dimensions', ar: 'الأبعاد', en: 'Dimensions', aliases: ['dimensions', 'dimension', 'size', 'dims', 'الأبعاد', 'المقاس', 'القياسات', 'مقاس', 'أبعاد'], group:'tech', half:true },
+  { key: 'weight', ar: 'الوزن', en: 'Weight', aliases: ['weight', 'wt', 'الوزن', 'وزن'], group:'tech', half:true },
+  { key: 'modelNo', ar: 'رقم الموديل', en: 'Model number', aliases: ['model number', 'model no', 'modelno', 'model', 'موديل', 'رقم الموديل', 'الموديل'], group:'tech', half:true },
+  { key: 'partNo', ar: 'رقم القطعة', en: 'Part number', aliases: ['part number', 'part no', 'partno', 'part', 'oem', 'رقم القطعة', 'كود القطعة', 'رقم القطعه', 'قطعة رقم'], group:'tech', half:true },
+  { key: 'manufacturer', ar: 'المصنّع', en: 'Manufacturer', aliases: ['manufacturer', 'maker', 'mfg', 'made by', 'المصنع', 'المصنّع', 'الشركة المصنعة', 'الماركة المصنعة'], group:'tech', half:true },
+  { key: 'brand', ar: 'الماركة', en: 'Brand', aliases: ['brand', 'trade mark', 'الماركة', 'العلامة التجارية', 'الماركه', 'ماركة'], group:'tech', half:true },
+  { key: 'supplier', ar: 'المورد', en: 'Supplier', aliases: ['supplier', 'vendor', 'seller', 'المورد', 'الموردون'], group:'tech' },
+  { key: 'cost', ar: 'التكلفة', en: 'Cost', aliases: ['cost', 'unit cost', 'cost price', 'standard cost', 'last cost', 'price', 'unit price', 'التكلفة', 'تكلفة', 'تكلفة الوحدة', 'السعر', 'سعر', 'اخر تكلفة'], group:'tech', half:true, control:'number' },
+  { key: 'countryOfOrigin', ar: 'بلد المنشأ', en: 'Country of origin', aliases: ['country of origin', 'origin', 'country', 'made in', 'بلد المنشأ', 'بلد المنشا', 'المنشأ', 'بلد'], group:'tech', half:true },
+  { key: 'department', ar: 'القسم', en: 'Department', aliases: ['department', 'dept', 'section', 'division', 'القسم', 'الإدارة', 'الادارة'], group:'factory', half:true },
+  { key: 'machine', ar: 'الماكينة', en: 'Machine', aliases: ['machine', 'equipment', 'asset', 'الماكينة', 'المعدة', 'المعدات', 'الماكينه'], group:'factory', half:true },
+  { key: 'station', ar: 'محطة التركيب', en: 'Station', aliases: ['station', 'installation station', 'assembly station', 'work station', 'workstation', 'line', 'محطة التركيب', 'المحطة', 'محطة', 'الخط', 'خط الانتاج'], group:'factory', list:'stationList' },
+  { key: 'storageLocation', ar: 'مكان التخزين', en: 'Storage location', aliases: ['storage location', 'location', 'store', 'storage', 'bin', 'shelf', 'مكان التخزين', 'المخزن', 'الموقع', 'الرف', 'المستودع'], group:'factory' },
+  { key: 'remarks', ar: 'ملاحظات', en: 'Remarks', aliases: ['remarks', 'remark', 'notes', 'note', 'comment', 'comments', 'ملاحظات', 'ملاحظة', 'الملاحظات', 'تعليق'], group:'factory', control:'textarea' },
+];
+
+
+const FIELD_GROUPS = [
+  { id: 'basic', titleKey: 'detail.basic', open: true },
+  { id: 'tech', titleKey: 'detail.tech', open: false },
+  { id: 'factory', titleKey: 'detail.factory', open: true }
+];
+function fieldLabel(f) { return getLang() === 'ar' ? f.ar : f.en; }
+function fieldsOf(group) { return FIELD_DEFS.filter((f) => (f.group || 'tech') === group); }
+function fieldInput(f, val) {
+  const name = f.key;
+  const v = val == null ? '' : String(val);
+  if (f.control === 'textarea') return `<textarea id="f_${name}" name="${name}" placeholder="${esc(f.ph || '')}">${esc(v)}</textarea>`;
+  if (f.control === 'select') return `<select id="f_${name}" name="${name}">${(f.options || []).map((o) => `<option value="${esc(o.v)}" ${v === o.v ? 'selected' : ''}>${esc(t(o.k))}</option>`).join('')}</select>`;
+  return `<input id="f_${name}" name="${name}" value="${esc(v)}" placeholder="${esc(f.ph || '')}"${f.control === 'number' ? ' inputmode="decimal"' : ''}${f.list ? ` list="${f.list}"` : ''} autocomplete="off">`;
+}
+function fieldHTML(f, it) {
+  return `
+  <div class="field" data-f="${f.key}">
+    <label for="f_${f.key}">${esc(fieldLabel(f))}${f.required ? ' <span style="color:var(--danger)">*</span>' : ''}</label>
+    ${fieldInput(f, it[f.key])}
+    <div class="err">${esc(f.errKey ? t(f.errKey) : '')}</div>
+    ${f.hintKey ? `<div class="hint">${esc(t(f.hintKey))}</div>` : ''}
+  </div>`;
+}
+function fieldsHTML(list, it) {
+  let out = '', buf = [];
+  const flush = () => { if (buf.length) { out += `<div class="field-row">${buf.join('')}</div>`; buf = []; } };
+  list.forEach((f) => {
+    const h = fieldHTML(f, it);
+    if (f.half) { buf.push(h); if (buf.length === 2) flush(); } else { flush(); out += h; }
+  });
+  flush();
+  return out;
+}
+function attrsSection(it) {
+  const entries = Object.entries(it.attrs || {});
+  const rows = entries.map(([k, v]) => `
+      <div class="field" data-attr="${esc(k)}">
+        <label>${esc(k)}<button type="button" class="mini-del" data-act="rmattr" data-k="${esc(k)}" title="${esc(t('attr.remove'))}">×</button></label>
+        <input name="attr__${esc(k)}" value="${esc(v)}" autocomplete="off">
+      </div>`).join('');
+  return `
+    <details class="form-sec" ${entries.length ? 'open' : ''}>
+      <summary><span>${esc(t('attr.title'))}</span><span class="cnt">${entries.length}</span></summary>
+      <div class="form-body">
+        ${rows}
+        <div class="field-row">
+          <div class="field"><label for="attrNewName">${esc(t('attr.name'))}</label><input id="attrNewName" autocomplete="off"></div>
+          <div class="field"><label for="attrNewVal">${esc(t('attr.value'))}</label><input id="attrNewVal" autocomplete="off"></div>
+        </div>
+        <button type="button" class="btn ghost" data-act="addattr">${esc(t('attr.add'))}</button>
+        <div class="hint">${esc(t('attr.hint'))}</div>
+      </div>
+    </details>`;
 }
 
 /* ---------- form ---------- */
@@ -358,13 +448,12 @@ const F = (labelKey, name, opts = {}) => `
   </div>`;
 
 function blankItem() {
-  return {
-    id: uid(), code: '', name: '', altName: '', description: '', category: '', subcategory: '',
-    type: '', uom: '', status: 'active', specs: '', material: '', dimensions: '', weight: '',
-    modelNo: '', partNo: '', manufacturer: '', brand: '', supplier: '', cost: '', countryOfOrigin: '',
-    department: '', machine: '', station: '', storageLocation: '', remarks: '',
-    photoIds: [], installPhotoIds: [], createdAt: '', updatedAt: '', deleted: 0
+  const o = {
+    id: uid(), photoIds: [], installPhotoIds: [], attrs: {},
+    createdAt: '', updatedAt: '', deleted: 0
   };
+  FIELD_DEFS.forEach((f) => { o[f.key] = f.control === 'select' ? ((f.options && f.options[0] && f.options[0].v) || '') : ''; });
+  return o;
 }
 
 function viewForm() {
@@ -378,83 +467,35 @@ function viewForm() {
     formState = { id: it.id, mode: state.view, item: it, newPhotos: [], removed: [] };
   }
   const fs = formState;
-  const cats = catOptions();
-  const stations = stationOptions();
   const kept = (it.photoIds || []).filter((p) => !fs.removed.includes(p));
   const keptInst = (it.installPhotoIds || []).filter((p) => !fs.removed.includes(p));
   const pending = fs.newPhotos.map((p) => ({ id: p.tmpId, url: p.url, kind: p.kind }));
   const photoTiles = (ids, kind) => ids.map((pid) => `<figure><div data-photo="${esc(pid)}" style="width:100%;height:100%"></div><button class="del" data-act="rmphoto" data-id="${esc(pid)}">×</button></figure>`).join('')
     + pending.filter((p) => p.kind === kind).map((p) => `<figure><img src="${p.url}" alt=""><button class="del" data-act="rmpending" data-id="${esc(p.id)}">×</button></figure>`).join('');
+  const addBtn = (kind) => `<button type="button" class="add-photo" data-act="addphoto" data-kind="${kind}">${ICONS.photo}<span>${esc(t('form.photoAdd'))}</span></button>`;
   return `
   <form id="itemForm" autocomplete="off">
-    <details class="form-sec" open>
-      <summary><span>${esc(t('detail.basic'))}</span></summary>
-      <div class="form-body">
-        ${F('f.code', 'code', { required: true, value: it.code, ph: 'RM-0001', hint: t('f.codeHint'), err: t('form.errCode') })}
-        ${F('f.name', 'name', { required: true, value: it.name, err: t('form.errName') })}
-        ${F('f.altName', 'altName', { value: it.altName })}
-        ${F('f.description', 'description', { value: it.description, textarea: true })}
-        <div class="field-row">
-          <div class="field" data-f="category"><label>${esc(t('f.category'))}</label>
-            <input id="f_category" name="category" value="${esc(it.category)}" list="catList" autocomplete="off">
-            <datalist id="catList">${cats.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
-          </div>
-          <div class="field" data-f="subcategory"><label>${esc(t('f.subcategory'))}</label>
-            <input id="f_subcategory" name="subcategory" value="${esc(it.subcategory)}" autocomplete="off"></div>
-        </div>
-        <div class="field-row">
-          ${F('f.type', 'type', { value: it.type })}
-          ${F('f.uom', 'uom', { value: it.uom, ph: 'قطعة / متر / كجم' })}
-        </div>
-        <div class="field"><label>${esc(t('f.status'))}</label>
-          <select id="f_status" name="status">
-            <option value="active" ${it.status === 'active' ? 'selected' : ''}>${esc(t('items.active'))}</option>
-            <option value="inactive" ${it.status === 'inactive' ? 'selected' : ''}>${esc(t('items.inactive'))}</option>
-          </select>
-        </div>
-      </div>
-    </details>
-    <details class="form-sec">
-      <summary><span>${esc(t('detail.tech'))}</span></summary>
-      <div class="form-body">
-        ${F('f.specs', 'specs', { value: it.specs, textarea: true })}
-        <div class="field-row">${F('f.material', 'material', { value: it.material })}${F('f.dimensions', 'dimensions', { value: it.dimensions })}</div>
-        <div class="field-row">${F('f.weight', 'weight', { value: it.weight })}${F('f.countryOfOrigin', 'countryOfOrigin', { value: it.countryOfOrigin })}</div>
-        <div class="field-row">${F('f.modelNo', 'modelNo', { value: it.modelNo })}${F('f.partNo', 'partNo', { value: it.partNo })}</div>
-        <div class="field-row">${F('f.manufacturer', 'manufacturer', { value: it.manufacturer })}${F('f.brand', 'brand', { value: it.brand })}</div>
-        <div class="field-row">${F('f.supplier', 'supplier', { value: it.supplier })}${F('f.cost', 'cost', { value: it.cost, inputmode: 'decimal' })}</div>
-      </div>
-    </details>
-    <details class="form-sec" open>
-      <summary><span>${esc(t('detail.factory'))}</span></summary>
-      <div class="form-body">
-        <div class="field-row">${F('f.department', 'department', { value: it.department })}${F('f.machine', 'machine', { value: it.machine })}</div>
-        <div class="field"><label for="f_station">${esc(t('f.station'))}</label>
-          <input id="f_station" name="station" value="${esc(it.station)}" list="stationList" autocomplete="off">
-          <datalist id="stationList">${stations.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
-        </div>
-        ${F('f.storageLocation', 'storageLocation', { value: it.storageLocation })}
-        ${F('f.remarks', 'remarks', { value: it.remarks, textarea: true })}
-      </div>
-    </details>
+    ${FIELD_GROUPS.map((g) => `<details class="form-sec" ${g.open ? 'open' : ''}>
+      <summary><span>${esc(t(g.titleKey))}</span></summary>
+      <div class="form-body">${fieldsHTML(fieldsOf(g.id), it)}</div>
+    </details>`).join('')}
+    ${attrsSection(it)}
     <details class="form-sec" ${fs.newPhotos.length || kept.length ? 'open' : ''}>
       <summary><span>${esc(t('detail.photos'))}</span><span class="cnt">${kept.length + pending.filter((p) => p.kind === 'item').length}</span></summary>
       <div class="form-body">
-        <div class="photo-grid">${photoTiles(kept, 'item')}
-          <button type="button" class="add-photo" data-act="addphoto" data-kind="item">${ICONS.photo}<span>${esc(t('form.photoAdd'))}</span></button>
-        </div>
+        <div class="photo-grid">${photoTiles(kept, 'item')}${addBtn('item')}</div>
         <div class="hint" style="margin-top:8px">${esc(t('form.photoHint'))}</div>
       </div>
     </details>
     <details class="form-sec" ${fs.newPhotos.length || keptInst.length ? 'open' : ''}>
       <summary><span>${esc(t('detail.install'))}</span><span class="cnt">${keptInst.length + pending.filter((p) => p.kind === 'install').length}</span></summary>
       <div class="form-body">
-        <div class="photo-grid">${photoTiles(keptInst, 'install')}
-          <button type="button" class="add-photo" data-act="addphoto" data-kind="install">${ICONS.photo}<span>${esc(t('form.photoAdd'))}</span></button>
-        </div>
+        <div class="photo-grid">${photoTiles(keptInst, 'install')}${addBtn('install')}</div>
         <div class="hint" style="margin-top:8px">${esc(t('form.installHint'))}</div>
       </div>
     </details>
+    <datalist id="catList">${catOptions().map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+    <datalist id="stationList">${stationOptions().map((x) => `<option value="${esc(x)}"></option>`).join('')}</datalist>
     <input type="file" id="photoInputItem" data-kind="item" accept="image/*" multiple hidden>
     <input type="file" id="photoInputInstall" data-kind="install" accept="image/*" multiple hidden>
     <div class="sticky-actions">
@@ -467,10 +508,17 @@ function viewForm() {
 function collectForm() {
   const f = $('#itemForm');
   const out = {};
-  ['code', 'name', 'altName', 'description', 'category', 'subcategory', 'type', 'uom', 'status',
-    'specs', 'material', 'dimensions', 'weight', 'modelNo', 'partNo', 'manufacturer', 'brand',
-    'supplier', 'cost', 'countryOfOrigin', 'department', 'machine', 'station', 'storageLocation', 'remarks'
-  ].forEach((k) => { const el = f.elements[k]; out[k] = el ? el.value.trim() : ''; });
+  FIELD_DEFS.forEach((fd) => {
+    const el = f.elements[fd.key];
+    out[fd.key] = el ? String(el.value).trim() : '';
+  });
+  const attrs = {};
+  f.querySelectorAll('[name^="attr__"]').forEach((el) => {
+    const k = el.getAttribute('name').slice(6);
+    const v = String(el.value).trim();
+    if (k && v) attrs[k] = v;
+  });
+  out.attrs = attrs;
   return out;
 }
 
@@ -1183,33 +1231,6 @@ async function fillUsedIn(itemId) {
 }
 
 /* ---------- excel ---------- */
-const FIELD_DEFS = [
-  { key: 'code', ar: 'كود الصنف', en: 'Item code', aliases: ['code', 'item code', 'itemcode', 'item no', 'itemno', 'item', 'sku', 'part code', 'material code', 'كود الصنف', 'الكود', 'كود', 'رقم الصنف', 'رقم البند', 'كود المنتج', 'كود المادة', 'الكود الكود'] },
-  { key: 'name', ar: 'اسم الصنف', en: 'Item name', aliases: ['name', 'item name', 'itemname', 'part name', 'partname', 'item', 'اسم الصنف', 'اسم', 'الاسم', 'الصنف', 'البيان', 'بيان', 'وصف الصنف', 'المادة', 'الخامة'] },
-  { key: 'altName', ar: 'اسم بديل', en: 'Alternative name', aliases: ['alternative name', 'alt name', 'altname', 'english name', 'name en', 'english', 'اسم بديل', 'الاسم البديل', 'الاسم بالانجليزي', 'الاسم الانجليزي'] },
-  { key: 'description', ar: 'الوصف', en: 'Description', aliases: ['description', 'desc', 'details', 'long text', 'الوصف', 'وصف', 'تفاصيل', 'الشرح'] },
-  { key: 'category', ar: 'التصنيف', en: 'Category', aliases: ['category', 'group', 'main category', 'class', 'type of item', 'التصنيف', 'الفئة', 'المجموعة', 'فئة', 'البند'] },
-  { key: 'subcategory', ar: 'تصنيف فرعي', en: 'Subcategory', aliases: ['subcategory', 'sub category', 'sub-category', 'sub group', 'تصنيف فرعي', 'التصنيف الفرعي', 'فئة فرعية', 'مجموعة فرعية'] },
-  { key: 'type', ar: 'النوع', en: 'Item type', aliases: ['type', 'item type', 'itemtype', 'kind', 'النوع', 'نوع الصنف', 'نوع'] },
-  { key: 'uom', ar: 'وحدة القياس', en: 'UOM', aliases: ['uom', 'unit', 'units', 'unit of measure', 'measure', 'وحدة القياس', 'الوحدة', 'وحدة', 'الوحده'] },
-  { key: 'status', ar: 'الحالة', en: 'Status', aliases: ['status', 'state', 'active', 'الحالة', 'الوضع', 'حالة الصنف'] },
-  { key: 'specs', ar: 'المواصفات الفنية', en: 'Specifications', aliases: ['specifications', 'specs', 'spec', 'technical specs', 'technical', 'المواصفات الفنية', 'المواصفات', 'مواصفات', 'المواصفه'] },
-  { key: 'material', ar: 'الخامة', en: 'Material', aliases: ['material', 'made of', 'الخامة', 'المادة', 'المواد', 'خامة'] },
-  { key: 'dimensions', ar: 'الأبعاد', en: 'Dimensions', aliases: ['dimensions', 'dimension', 'size', 'dims', 'الأبعاد', 'المقاس', 'القياسات', 'مقاس', 'أبعاد'] },
-  { key: 'weight', ar: 'الوزن', en: 'Weight', aliases: ['weight', 'wt', 'الوزن', 'وزن'] },
-  { key: 'modelNo', ar: 'رقم الموديل', en: 'Model number', aliases: ['model number', 'model no', 'modelno', 'model', 'موديل', 'رقم الموديل', 'الموديل'] },
-  { key: 'partNo', ar: 'رقم القطعة', en: 'Part number', aliases: ['part number', 'part no', 'partno', 'part', 'oem', 'رقم القطعة', 'كود القطعة', 'رقم القطعه', 'قطعة رقم'] },
-  { key: 'manufacturer', ar: 'المصنّع', en: 'Manufacturer', aliases: ['manufacturer', 'maker', 'mfg', 'made by', 'المصنع', 'المصنّع', 'الشركة المصنعة', 'الماركة المصنعة'] },
-  { key: 'brand', ar: 'الماركة', en: 'Brand', aliases: ['brand', 'trade mark', 'الماركة', 'العلامة التجارية', 'الماركه', 'ماركة'] },
-  { key: 'supplier', ar: 'المورد', en: 'Supplier', aliases: ['supplier', 'vendor', 'seller', 'المورد', 'الموردون'] },
-  { key: 'cost', ar: 'التكلفة', en: 'Cost', aliases: ['cost', 'unit cost', 'cost price', 'standard cost', 'last cost', 'price', 'unit price', 'التكلفة', 'تكلفة', 'تكلفة الوحدة', 'السعر', 'سعر', 'اخر تكلفة'] },
-  { key: 'countryOfOrigin', ar: 'بلد المنشأ', en: 'Country of origin', aliases: ['country of origin', 'origin', 'country', 'made in', 'بلد المنشأ', 'بلد المنشا', 'المنشأ', 'بلد'] },
-  { key: 'department', ar: 'القسم', en: 'Department', aliases: ['department', 'dept', 'section', 'division', 'القسم', 'الإدارة', 'الادارة'] },
-  { key: 'machine', ar: 'الماكينة', en: 'Machine', aliases: ['machine', 'equipment', 'asset', 'الماكينة', 'المعدة', 'المعدات', 'الماكينه'] },
-  { key: 'station', ar: 'محطة التركيب', en: 'Station', aliases: ['station', 'installation station', 'assembly station', 'work station', 'workstation', 'line', 'محطة التركيب', 'المحطة', 'محطة', 'الخط', 'خط الانتاج'] },
-  { key: 'storageLocation', ar: 'مكان التخزين', en: 'Storage location', aliases: ['storage location', 'location', 'store', 'storage', 'bin', 'shelf', 'مكان التخزين', 'المخزن', 'الموقع', 'الرف', 'المستودع'] },
-  { key: 'remarks', ar: 'ملاحظات', en: 'Remarks', aliases: ['remarks', 'remark', 'notes', 'note', 'comment', 'comments', 'ملاحظات', 'ملاحظة', 'الملاحظات', 'تعليق'] }
-];
 const FIELD_BY_KEY = new Map(FIELD_DEFS.map((f) => [f.key, f]));
 const ALIAS = new Map();
 FIELD_DEFS.forEach((f) => {
@@ -2293,14 +2314,22 @@ function analyzeFlat(sheetName, rows) {
     const rate = flatNum(rateRaw);
     const key = normalize(code);
     let agg = out.items.get(key);
-    if (!agg) { agg = { code, description: '', uom: '', category: '', supplier: '', cost: '', attrs: {}, rows: 0 }; out.items.set(key, agg); }
+    if (!agg) { agg = { code, description: '', uom: '', category: '', supplier: '', cost: '', attrs: {}, fields: {}, rows: 0 }; out.items.set(key, agg); }
     agg.rows++;
     if (!agg.description && desc) agg.description = desc;
     if (!agg.uom && uom) agg.uom = uom;
     if (!agg.category && category) agg.category = category;
     if (!agg.supplier && supplier) agg.supplier = supplier;
     if (!agg.cost && cost) agg.cost = cost;
-    out.attrCols.forEach((ac) => { const v = cleanCell(raw[ac.idx]); if (v && !agg.attrs[ac.label]) agg.attrs[ac.label] = v; });
+    out.attrCols.forEach((ac) => {
+      const v = cleanCell(raw[ac.idx]);
+      if (!v) return;
+      /* a column that names a known field (any FIELD_DEFS alias) fills that field;
+         anything else is kept as an extra field */
+      const fk = matchField(ac.label);
+      if (fk && FIELD_BY_KEY.has(fk)) { if (!String(agg.fields[fk] || '').trim()) agg.fields[fk] = v; return; }
+      if (!agg.attrs[ac.label]) agg.attrs[ac.label] = v;
+    });
     out.rows.push({ row: excelRow, code, description: desc, uom, category, supplier, cost, bomCode, rate: isFinite(rate) ? rate : null });
     if (bomCode) {
       if (normalize(bomCode) === key) { out.selfRefs++; continue; }
@@ -2569,6 +2598,7 @@ async function runFlatImport() {
       };
       fill('cost', v.cost); fill('supplier', v.supplier); fill('category', v.category);
       fill('uom', v.uom); fill('description', v.description); fill('name', v.description);
+      Object.keys(v.fields || {}).forEach((f) => fill(f, v.fields[f]));
       if (v.attrs && Object.keys(v.attrs).length) {
         const attrs = Object.assign({}, merged.attrs || {});
         let gotAttr = false;
@@ -2592,6 +2622,7 @@ async function runFlatImport() {
       rec.category = v.category || '';
       rec.supplier = v.supplier || '';
       rec.cost = v.cost || '';
+      Object.keys(v.fields || {}).forEach((f) => { if (v.fields[f] && !String(rec[f] || '').trim()) rec[f] = v.fields[f]; });
       rec.attrs = Object.assign({}, v.attrs || {});
       rec.status = 'active';
       await DB.putRec('items', rec);
@@ -2697,6 +2728,22 @@ document.addEventListener('click', async (e) => {
         await DB.putRec('items', it); await reload(); toast(t('toast.photoDeleted')); render();
       } }
     ] });
+  }
+  else if (act === 'addattr') {
+    const kn = $('#attrNewName'), vn = $('#attrNewVal');
+    const k = kn ? kn.value.trim() : '';
+    const v = vn ? vn.value.trim() : '';
+    if (!k) { toast(t('attr.errName')); return; }
+    syncFormToState();
+    formState.item.attrs = Object.assign({}, formState.item.attrs || {}, { [k]: v });
+    $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
+  }
+  else if (act === 'rmattr') {
+    syncFormToState();
+    const k = el.getAttribute('data-k');
+    const a = Object.assign({}, formState.item.attrs || {}); delete a[k];
+    formState.item.attrs = a;
+    $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
   }
   else if (act === 'addphoto') { const kind = el.getAttribute('data-kind'); const inp = $('#photoInput' + (kind === 'install' ? 'Install' : 'Item')); if (inp) inp.click(); }
   else if (act === 'rmphoto') { syncFormToState(); formState.removed.push(id); $('#view').innerHTML = viewForm(); hydratePhotos($('#view')); }
@@ -2813,6 +2860,34 @@ document.addEventListener('change', (e) => {
       }
       $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
       toast(t('toast.photoAdded'));
+    })();
+  }
+  if ((t2.id === 'detailPhotoItem' || t2.id === 'detailPhotoInstall') && t2.files && t2.files.length) {
+    const kind = t2.id === 'detailPhotoInstall' ? 'install' : 'item';
+    const files = Array.from(t2.files);
+    t2.value = '';
+    (async () => {
+      const it = ITEMS.get(state.id);
+      if (!it) return;
+      const now = new Date().toISOString();
+      let added = 0;
+      for (const f of files) {
+        try {
+          const blob = await compressImage(f);
+          const pid = uid();
+          await DB.putRec('photos', { id: pid, itemId: it.id, kind, mime: blob.type || 'image/jpeg', blob, createdAt: now });
+          if (kind === 'install') it.installPhotoIds = (it.installPhotoIds || []).concat(pid);
+          else it.photoIds = (it.photoIds || []).concat(pid);
+          added++;
+        } catch (err) { toast('image error'); }
+      }
+      if (added) {
+        it.updatedAt = now;
+        await DB.putRec('items', it);
+        await reload();
+        toast(t('toast.photoAdded'));
+        render();
+      }
     })();
   }
   if (t2.id === 'importInput' && t2.files && t2.files[0]) { importBackup(t2.files[0]); t2.value = ''; }
