@@ -2200,18 +2200,24 @@ function flatNum(v) {
 
 /* A column that is not a known field is a product column when it carries numbers:
    header = product name, cell = this item's rate inside that product. */
+function flatPlaceholder(v) {
+  return /^[-\u2013\u2014./\\]+$/.test(v) || /^(n\/?a|none|null|غير مدخل|لا يوجد)$/i.test(v);
+}
+
 function numericColumn(rows, start, idx, sample) {
   let seen = 0, num = 0;
-  const end = Math.min(rows.length, start + (sample || 600));
+  const end = Math.min(rows.length, start + (sample || 800));
   for (let r = start; r < end; r++) {
     const v = cleanCell((rows[r] || [])[idx]);
     if (v === '') continue;
-    seen++;
+    // placeholders are not evidence either way
+    if (flatPlaceholder(v)) continue;
     const n = flatNum(v);
     if (isFinite(n) && n > 0 && n <= 1000000) num++;
+    seen++;
     if (seen >= 40) break;
   }
-  return seen > 0 && num > 0 && num >= Math.ceil(seen * 0.7);
+  return seen > 0 && num > 0 && num >= Math.ceil(seen * 0.6);
 }
 
 function flatLayout(rows) {
@@ -2309,7 +2315,7 @@ function analyzeFlat(sheetName, rows) {
     }
     for (const pc of out.productCols) {
       const v = cleanCell(raw[pc.idx]);
-      if (v === '') continue;
+      if (v === '' || flatPlaceholder(v)) continue;
       const q = flatNum(v);
       if (!isFinite(q) || q <= 0) { out.noRate++; continue; }
       let b = out.boms.get(normalize(pc.label));
