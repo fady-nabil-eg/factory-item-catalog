@@ -140,8 +140,25 @@ export async function generatePdf(o = {}, onProgress) {
   });
 
   const blob = new Blob([res.bytes], { type: 'application/pdf' });
-  const name = `FACTORY-ITEM-CATALOG_${stamp()}_${res.mode}.pdf`;
+  // A one-tree catalog is named after the tree, so the files stay apart on his phone.
+  const tag = String(res.scopeLabel || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  const name = `FACTORY-ITEM-CATALOG_${stamp()}_${res.mode}${tag ? '_' + tag : ''}.pdf`;
   return Object.assign({}, res, { blob, url: URL.createObjectURL(blob), filename: name });
+}
+
+/** Every BOM line at or below one node of a model tree. */
+function subtree(bom, modelId, rootId) {
+  const kids = new Map();
+  bom.forEach((l) => {
+    if (!l || l.modelId !== modelId) return;
+    const k = l.parentId || null;
+    if (!kids.has(k)) kids.set(k, []);
+    kids.get(k).push(l);
+  });
+  const out = [];
+  const walk = (id) => (kids.get(id) || []).forEach((l) => { out.push(l); walk(l.id); });
+  if (rootId) walk(rootId); else (kids.get(null) || []).forEach((l) => { out.push(l); walk(l.id); });
+  return out;
 }
 
 /** Rough page estimate so the screen can warn before a long run. */
@@ -150,20 +167,24 @@ export async function estimate(o = {}) {
   const live = items.filter((i) => !i.deleted);
   const liveModels = models.filter((m) => !m.deleted);
   const perItem = o.detail === 'compact' ? 0 : 1;
+  const fixed = 8; // cover, contents, about, and the section openers
   if (o.mode === 'item') return 2;
   if (o.mode === 'system') {
     const model = liveModels.find((m) => m.id === o.modelId) || liveModels[0];
-    const lines = bom.filter((l) => l && l.modelId === (model && model.id) && (!l.parentId || l.parentId === o.systemId));
-    return 4 + lines.length * perItem;
+    const lines = subtree(bom, model && model.id, o.systemId);
+    const itemsIn = new Set(lines.filter((l) => l.itemId).map((l) => l.itemId));
+    return fixed + itemsIn.size * perItem + 1 + Math.ceil(lines.length / 22);
   }
   if (o.mode === 'model') {
     const model = liveModels.find((m) => m.id === o.modelId) || liveModels[0];
-    const inModel = new Set(bom.filter((l) => l && l.modelId === (model && model.id) && l.itemId).map((l) => l.itemId));
-    return 6 + liveModels.length * 0 + inModel.size * perItem;
+    const lines = bom.filter((l) => l && l.modelId === (model && model.id));
+    const itemsIn = new Set(lines.filter((l) => l.itemId).map((l) => l.itemId));
+    const systems = lines.filter((l) => l.kind === 'group' && !l.parentId).length + (lines.some((l) => !l.parentId && l.kind !== 'group') ? 1 : 0);
+    return fixed + itemsIn.size * perItem + systems + Math.ceil(lines.length / 22);
   }
   if (o.mode === 'parts') {
     const spares = live.filter((i) => /spare|قطع غيار/i.test(i.category || '') || /spare/i.test(i.type || ''));
-    return 4 + spares.length * perItem;
+    return fixed + spares.length * perItem + 2;
   }
-  return 8 + liveModels.length * 3 + live.length * perItem;
+  return 10 + liveModels.length * 4 + live.length * perItem;
 }

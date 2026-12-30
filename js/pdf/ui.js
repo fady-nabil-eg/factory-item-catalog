@@ -37,6 +37,12 @@ const MODES = [
   ['item', 'pdf.mode.item', 'pdf.mode.itemHint']
 ];
 
+function treeStats(model) {
+  const lines = S.bom.filter((l) => l && l.modelId === model.id);
+  const items = new Set(lines.filter((l) => l.itemId).map((l) => l.itemId));
+  return { n: items.size, l: lines.length, g: lines.filter((l) => l.kind === 'group').length };
+}
+
 function money(bytes) {
   return bytes > 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
 }
@@ -59,7 +65,11 @@ export function view() {
   const modelSelect = needModel ? `
     <div class="field">
       <label for="pdfModel">${esc(t('pdf.pickModel'))}</label>
-      <select id="pdfModel">${S.models.map((m) => `<option value="${esc(m.id)}" ${m.id === (model && model.id) ? 'selected' : ''}>${esc((m.code || '') + ' — ' + (m.name || ''))}</option>`).join('') || `<option value="">${esc(t('pdf.noModels'))}</option>`}</select>
+      <select id="pdfModel">${S.models.map((m) => {
+        const st = treeStats(m);
+        return `<option value="${esc(m.id)}" ${m.id === (model && model.id) ? 'selected' : ''}>${esc(`${m.code || ''}${m.name ? ' — ' + m.name : ''} · ${st.n}`)}</option>`;
+      }).join('') || `<option value="">${esc(t('pdf.noModels'))}</option>`}</select>
+      ${model ? `<div class="hint">${esc(t('pdf.treeSize', treeStats(model)))}</div>` : ''}
     </div>` : '';
 
   const systemSelect = S.mode === 'system' ? `
@@ -81,6 +91,7 @@ export function view() {
         <span class="pdf-dot ok"></span>
         <b>${esc(t('pdf.done'))}</b>
       </div>
+      ${S.result.scopeName ? `<div class="kv"><div class="kv-k">${esc(t('pdf.scopeTree'))}</div><div class="kv-v" style="font-size:12px">${esc(S.result.scopeName)}</div></div>` : ''}
       <div class="kv"><div class="kv-k">${esc(t('pdf.pages'))}</div><div class="kv-v mono">${S.result.pages}</div></div>
       <div class="kv"><div class="kv-k">${esc(t('pdf.size'))}</div><div class="kv-v mono">${money(S.result.bytes.length)}</div></div>
       <div class="kv"><div class="kv-k">${esc(t('pdf.bookmarks'))}</div><div class="kv-v mono">${S.result.bookmarks}</div></div>
@@ -218,7 +229,7 @@ export async function mount(root) {
       refresh();
       return;
     }
-    if (el.id === 'pdfSystem') { S.systemId = el.value; return; }
+    if (el.id === 'pdfSystem') { S.systemId = el.value; refreshEstimate(); return; }
     if (el.id === 'pdfImages') { S.imagesPerItem = Number(el.value) || 0; return; }
     if (el.id === 'pdfCommercial') { S.includeCommercial = el.checked; return; }
     if (el.id === 'pdfCompany') { S.company = el.value; return; }
@@ -255,8 +266,12 @@ export async function mount(root) {
   });
 
   // estimate, quietly
+  refreshEstimate();
+}
+
+async function refreshEstimate() {
   try {
-    const n = await estimate({ mode: S.mode, modelId: S.modelId, detail: S.detail });
+    const n = await estimate({ mode: S.mode, modelId: S.modelId, systemId: S.systemId, detail: S.detail });
     S.estimate = n;
     const el = document.getElementById('pdfEstimate');
     if (el) el.textContent = t('pdf.estimate', { n });

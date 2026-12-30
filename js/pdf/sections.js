@@ -146,24 +146,51 @@ export function toc(doc, cat, o, rows, numbers) {
 
 /* ---------------- about / how to read ---------------- */
 export function about(doc, cat, o, ctx) {
+  const sc = (ctx && ctx.scope) || {};
+  const model = sc.model || null;
+  const system = sc.system || null;
   doc.sectionOpener(ctxNo(ctx), 'About this edition', 'Scope, structure and conventions');
   doc.bookmark('About this edition', 1);
-  doc.para(T(o.aboutIntro, ''), { size: 9.5, gap: 8 });
   const c = cat.counts;
-  doc.table({
-    cols: [{ label: 'Contents', flex: 2 }, { label: 'Records', width: 80, align: 'right' }],
-    rows: [
-      ['Bus models with a bill of materials', String(c.models)],
-      ['Catalogued items', String(c.items)],
-      ['Bill of materials lines', String(c.bomLines)],
-      ['Categories', String(c.categories)],
-      ['Items with a photo or drawing', String(c.drawings)],
-      ['Images in this edition', String(c.photos)]
-    ],
-    zebra: true, size: 8.5, gapAfter: 16
-  });
-  doc.h3('How to read a component page');
-  doc.para('Each component page carries the item code and name, the commercial identification (manufacturer, brand, OEM and model numbers), the technical specification block, the bus models the item is fitted to with quantity and fitting station, related components from the same family, and the revision stamp of the record. A dash means the field is empty in the source record, not that the value is zero.', { size: 9, gap: 6 });
+
+  if (model) {
+    const items = modelItems(model);
+    const name = `${model.code}${model.name ? ' — ' + model.name : ''}`;
+    const stationSet = Array.from(new Set(model.flat.filter((n) => n.kind === 'item' && n.station).map((n) => n.station)));
+    doc.para(`This edition covers one ${system ? 'branch of one model' : 'model tree'} only: ${name}${system ? `, system ${system.label}` : ''}. It prints the items inside that tree and nothing else — ${items.length} distinct item${items.length === 1 ? '' : 's'} over ${model.stats.lines} bill-of-materials line${model.stats.lines === 1 ? '' : 's'} and ${model.stats.systems} ${system ? 'branch' : 'vehicle system'}. Items, models and photographs outside this tree are left out on purpose.`, { size: 9.5, gap: 10 });
+    doc.table({
+      cols: [{ label: 'Contents', flex: 2 }, { label: 'Records', width: 80, align: 'right' }],
+      rows: [
+        [system ? 'Model and branch' : 'Model tree', name + (system ? ' · ' + system.label : '')],
+        ['Distinct items in this tree', String(items.length)],
+        ['Bill of materials lines', String(model.stats.lines)],
+        ['Levels deep', String(model.stats.depth)],
+        ['Categories in this tree', String(new Set(items.map((i) => i.category || 'Uncategorised')).size)],
+        ['Fitting stations', String(stationSet.length)],
+        ['Items with a photo or drawing', String(items.filter((i) => i.photoIds.length || i.installPhotoIds.length).length)],
+        ['Images in this edition', String(items.reduce((n, i) => n + Math.min(i.photoIds.length, o.imagesPerItem || 0) + Math.min(i.installPhotoIds.length, 1), 0))]
+      ],
+      zebra: true, size: 8.5, gapAfter: 16
+    });
+    doc.h3('How to read a component page');
+    doc.para('Each component page carries the item code and name, the commercial identification (manufacturer, brand, OEM and model numbers), the technical specification block, where the item sits in this tree with its quantity and fitting station, related components from the same tree, and the revision stamp of the record. A dash means the field is empty in the source record, not that the value is zero.', { size: 9, gap: 6 });
+  } else {
+    doc.para(T(o.aboutIntro, ''), { size: 9.5, gap: 8 });
+    doc.table({
+      cols: [{ label: 'Contents', flex: 2 }, { label: 'Records', width: 80, align: 'right' }],
+      rows: [
+        ['Bus models with a bill of materials', String(c.models)],
+        ['Catalogued items', String(c.items)],
+        ['Bill of materials lines', String(c.bomLines)],
+        ['Categories', String(c.categories)],
+        ['Items with a photo or drawing', String(c.drawings)],
+        ['Images in this edition', String(c.photos)]
+      ],
+      zebra: true, size: 8.5, gapAfter: 16
+    });
+    doc.h3('How to read a component page');
+    doc.para('Each component page carries the item code and name, the commercial identification (manufacturer, brand, OEM and model numbers), the technical specification block, the bus models the item is fitted to with quantity and fitting station, related components from the same family, and the revision stamp of the record. A dash means the field is empty in the source record, not that the value is zero.', { size: 9, gap: 6 });
+  }
   doc.h3('Conventions');
   doc.para('Codes are printed exactly as stored. Quantities are per bus unless stated otherwise. Dimensions are shown as stored, in millimetres unless the record says otherwise. Drawings and photographs keep their original proportions; none are cropped to fit a frame.', { size: 9, gap: 6 });
   if (o.includeCommercial) {
@@ -176,8 +203,9 @@ export function about(doc, cat, o, ctx) {
 /* ---------------- bus models ---------------- */
 export async function modelOverview(doc, cat, o, model, ctx) {
   doc.addPage({ section: 'Bus models' });
-  doc.bookmark(`Model ${model.code} — ${model.name}`, 2);
-  doc.pageTitle('Bus model', `${model.code} — ${model.name}`, model.notes || '');
+  const modelTitle = [model.code, model.name].filter(Boolean).join(' — ');
+  doc.bookmark(`Model ${modelTitle}`, 2);
+  doc.pageTitle('Bus model', modelTitle, model.notes || '');
   const top = doc.cursor;
   const imgW = 176;
   const leftW = doc.contentW - imgW - 18;
@@ -196,8 +224,16 @@ export async function modelOverview(doc, cat, o, model, ctx) {
   doc.defs([
     { label: 'Model code', value: model.code, strong: true },
     { label: 'Model name', value: model.name },
+    { label: 'Customer', value: model.customer },
     { label: 'Notes', value: model.notes }
   ], { labelW: 78, size: 8.8, rowGap: 6 });
+
+  // properties he set on the tree itself
+  if (model.attrs && model.attrs.length) {
+    doc.ensure(80);
+    doc.h3('Product properties');
+    doc.defs(model.attrs.slice(0, 16).map(([k, v]) => ({ label: k, value: v })), { labelW: 104, size: 8.4, rowGap: 4 });
+  }
 
   doc.ensure(90);
   doc.h3('Structure');
@@ -235,6 +271,7 @@ export function modelBom(doc, cat, o, model, ctx) {
   push(model.tree);
   if (!rows.length) return;
   doc.ensure(150);
+  doc.bookmark(`Bill of materials — ${model.code}`, 2, { toc: false });
   doc.h3(`Bill of materials — ${model.code}`, { gapTop: 8 });
   doc.cursor -= 2;
   doc.text(`${model.stats.lines} lines · ${model.stats.items} item lines · ${model.stats.depth} levels`, { x: doc.left, y: doc.cursor, size: 7.6, font: 'reg', color: PALETTE.gray });
@@ -426,9 +463,11 @@ export async function componentPage(doc, cat, o, item, ctx) {
   ], { labelW: 96, size: 8.4, rowGap: 5 });
 
   // ---- compatibility
+  const scoped = o.mode === 'model' || o.mode === 'system';
   doc.ensure(80);
-  doc.h3('Compatible bus models');
-  const uses = cat.compat.get(item.id) || [];
+  doc.h3(scoped ? 'Where it fits in this tree' : 'Compatible bus models');
+  const usesAll = cat.compat.get(item.id) || [];
+  const uses = scoped ? usesAll.filter((u) => u.modelId === o.modelId) : usesAll;
   if (uses.length) {
     doc.table({
       cols: [{ label: 'Model', width: 74 }, { label: 'Model name', flex: 2 }, { label: 'System', flex: 1.5 }, { label: 'Qty / unit', width: 62, align: 'right' }, { label: 'UOM', width: 38 }, { label: 'Station', flex: 1.2 }],
@@ -436,11 +475,11 @@ export async function componentPage(doc, cat, o, item, ctx) {
       size: 7.6, rowPad: 4, headerH: 18, gapAfter: 10
     });
   } else {
-    doc.para('Not linked to a bus model in this edition.', { size: 8.4, color: PALETTE.gray, gap: 8 });
+    doc.para('Not linked to a model in this edition.', { size: 8.4, color: PALETTE.gray, gap: 8 });
   }
 
-  // ---- related components
-  const rel = cat.related.get(item.id) || [];
+  // ---- related components (only ones this edition prints)
+  const rel = (cat.related.get(item.id) || []).filter((r) => !ctx.scopeItemIds || ctx.scopeItemIds.has(r.id));
   if (rel.length) {
     doc.ensure(80);
     doc.h3('Related components');

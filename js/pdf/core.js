@@ -533,7 +533,14 @@ export class Doc {
     };
 
     const outlineRef = ctx.nextRef();
-    root.children.forEach((k) => writeNode(k, outlineRef));
+    // Top-level entries need the same Prev/Next chain as nested ones: without it
+    // a viewer walks /First once and stops, so every other bookmark is invisible.
+    root.children.forEach((k, i) => {
+      writeNode(k, outlineRef);
+      const kd = ctx.lookup(k.ref);
+      if (i > 0) kd.set(P.of('Prev'), root.children[i - 1].ref);
+      if (i < root.children.length - 1) kd.set(P.of('Next'), root.children[i + 1].ref);
+    });
     const outlineDict = ctx.obj({
       Type: P.of('Outlines'),
       First: root.children[0].ref,

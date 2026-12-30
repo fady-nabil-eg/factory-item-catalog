@@ -110,6 +110,12 @@ export async function renderCatalog({ lib, fontkit, fontBytes, data, options = {
     dropped: cat.dropped.values,
     warnings,
     mode: opts.mode,
+    scopeLabel: plan.item ? plan.item.code
+      : plan.model ? (plan.system ? `${plan.model.code}-${plan.system.label}` : plan.model.code)
+        : '',
+    scopeName: plan.item ? `${plan.item.code} — ${plan.item.name || plan.item.altName || ''}`.trim()
+      : plan.model ? `${plan.model.code}${plan.model.name ? ' — ' + plan.model.name : ''}${plan.system ? ' · ' + plan.system.label : ''}`
+        : '',
     title: opts.title,
     revision: opts.revision,
     date: opts.date,
@@ -172,12 +178,16 @@ function makeCtx({ cat, opts, doc, mode, measure, embedCache, logo }) {
 }
 
 function modelImageOf(cat, model) {
+  // the tree's own photo first, then the first item photo inside the tree
+  if (model.photoIds && model.photoIds.length) return model.photoIds[0];
   const items = modelItems(model);
   const withPhoto = items.find((i) => i.photoIds.length);
   return withPhoto ? withPhoto.photoIds[0] : null;
 }
 
 function coverImageOf(cat) {
+  const modelPhoto = cat.models.find((m) => m.photoIds && m.photoIds.length);
+  if (modelPhoto) return modelPhoto.photoIds[0];
   const finished = cat.items.find((i) => i.photoIds.length && /finished|منتجات تامة/i.test(i.categoryRaw || ''));
   if (finished) return finished.photoIds[0];
   const model = cat.models.find((m) => modelItems(m).some((i) => i.photoIds.length));
@@ -211,20 +221,47 @@ export function resolveOptions(o = {}) {
 }
 
 /** Which sections this mode prints. */
+function flattenNodes(nodes, out = []) {
+  nodes.forEach((n) => { out.push(n); flattenNodes(n.children, out); });
+  return out;
+}
+
+/** One branch of a model, shaped like a model so every page builder works on it. */
+function scopeModelToSystem(model, system) {
+  const tree = system.node ? [system.node] : model.tree.filter((n) => n.kind === 'item');
+  const flat = flattenNodes(tree);
+  return Object.assign({}, model, {
+    tree,
+    flat,
+    systems: [system],
+    stats: {
+      lines: flat.length,
+      items: flat.filter((n) => n.kind === 'item').length,
+      groups: flat.filter((n) => n.kind === 'group').length,
+      depth: flat.reduce((d, n) => Math.max(d, n.depth || 0), 0),
+      systems: 1
+    }
+  });
+}
+
 function buildPlan(cat, opts) {
   const sections = [];
   const push = (s) => { s.number = sections.length + 1; sections.push(s); };
-  const model = opts.mode === 'model' || opts.mode === 'system'
+  let model = opts.mode === 'model' || opts.mode === 'system'
     ? cat.models.find((m) => m.id === opts.modelId) || cat.models[0]
     : null;
   const system = model && opts.mode === 'system'
     ? model.systems.find((s) => s.id === opts.systemId) || model.systems[0]
     : null;
+  // A branch edition prints the tree below that group only, so the bill of
+  // materials, the specifications and the item pages cannot pull in the rest
+  // of the vehicle.
+  if (model && system) model = scopeModelToSystem(model, system);
   const item = opts.mode === 'item' ? cat.byId.get(opts.itemId) || cat.items[0] : null;
 
   if (opts.mode === 'item') {
     push({ id: 'item', title: 'Item data sheet', build: async (doc, ctx) => S.itemDatasheet(doc, cat, opts, item, ctx) });
-    return { sections, model, system, item, single: true };
+    return { sections, model, system, item, single: true, scopeItemIds: null };
   }
 
   const scopeModels = model ? [model] : cat.models;
@@ -279,14 +316,7 @@ function buildPlan(cat, opts) {
           rows: scopeModels.reduce((acc, m) => acc.concat(m.systems.map((sy) => [m.code, sy.label, String(sy.lines.filter((l) => l.kind === 'item').length), String(sy.lines.filter((l) => l.item).length)])), []),
           zebra: true, size: 8, gapAfter: 10
         });
-        for (const m of scopeModels) {
-          if (system && opts.mode === 'system') {
-            const only = Object.assign({}, m, { systems: [system] });
-            S.systemPages(doc, cat, opts, only, ctx);
-          } else {
-            S.systemPages(doc, cat, opts, m, ctx);
-          }
-        }
+        for (const m of scopeModels) S.systemPages(doc, cat, opts, m, ctx);
       }
     });
   }
@@ -327,7 +357,7 @@ function buildPlan(cat, opts) {
   const drawings = (opts.mode === 'system' ? components : scopeItems).filter((i) => i.photoIds.length || i.installPhotoIds.length);
   if (drawings.length && opts.imagesPerItem > 0) {
     push({
-      id: 'drawings', title: 'Technical drawings',
+      id: 'drawings', title: 'Technical drawings & photographs',
       build: async (doc, ctx) => S.drawingPages(doc, cat, opts, drawings, ctx)
     });
   }
@@ -340,7 +370,11 @@ function buildPlan(cat, opts) {
     });
   }
 
-  return { sections, model, system, item, single: false };
+  const scopeItemIds = (model || opts.mode === 'parts')
+    ? new Set((model ? modelItems(model) : cat.spares).map((i) => i.id))
+    : null;
+
+  return { sections, model, system, item, single: false, scopeItemIds };
 }
 
 async function buildAll(doc, cat, opts, ctx, tocRows, plan, measured = []) {
@@ -354,29 +388,41 @@ async function buildAll(doc, cat, opts, ctx, tocRows, plan, measured = []) {
     } catch (e) { ctx.logo = null; }
   }
   // section page counts are only known after the measuring pass
+  // Section page counts come from the level-1 bookmarks: every section opens
+  // with one, and the next section's page ends the range.
+  const tops = (tocRows || []).filter((r) => r.level === 1);
   const sectionPages = (plan.sections || []).map((sec) => {
-    const from = measured.findIndex((p) => p.kind === 'section' && (p.section || '') === sec.title);
-    if (from < 0) return { number: sec.number, title: sec.title, pages: '—' };
-    let to = measured.length;
-    for (let i = from + 1; i < measured.length; i++) { if (measured[i].kind === 'section') { to = i; break; } }
-    return { number: sec.number, title: sec.title, pages: String(to - from) };
+    const i = tops.findIndex((r) => r.title === sec.title);
+    if (i < 0) return { number: sec.number, title: sec.title, pages: '—' };
+    const from = tops[i].target.pageIndex;
+    const to = i + 1 < tops.length ? tops[i + 1].target.pageIndex : (measured.length || from + 1);
+    return { number: sec.number, title: sec.title, pages: String(Math.max(1, to - from)) };
   });
   const coverPid = coverImageOf(cat);
   if (coverPid && !ctx.coverImage) ctx.coverImage = await ctx.img(coverPid);
+  const scopeName = plan.model ? `${plan.model.code}${plan.model.name ? ' — ' + plan.model.name : ''}` : '';
+  const treeItems = plan.model ? modelItems(plan.model).length : 0;
+  const records = plan.item ? `1 item · ${plan.item.code}`
+    : plan.model ? `${treeItems} items · ${plan.model.stats.lines} lines${plan.system ? ' · ' + plan.system.label : ''}`
+      : `${cat.counts.items} items · ${cat.counts.models} models`;
   await S.cover(doc, cat, {
     company: opts.company,
     title: opts.title,
     subtitle: opts.subtitle,
-    subtitle2: opts.subtitle2 || (plan.model ? `${plan.model.code} — ${plan.model.name}` : ''),
+    subtitle2: opts.subtitle2 || (plan.model
+      ? `${scopeName}${plan.system ? ' · ' + plan.system.label : ''}`
+      : ''),
     edition: opts.edition,
     revision: opts.revision,
     date: opts.date,
-    records: plan.item ? `1 item · ${plan.item.code}` : `${cat.counts.items} items · ${cat.counts.models} models`,
+    records,
     scopeNote: plan.single
       ? 'This data sheet is generated from the item master of the Factory Item Catalog.'
-      : 'Generated from the item master and the bills of materials of the Factory Item Catalog. Every value is a stored record; empty fields print as a dash.',
+      : plan.model
+        ? `This edition covers one ${plan.system ? 'branch' : 'tree'} only: ${scopeName}${plan.system ? ', system ' + plan.system.label : ''}. Nothing outside it is printed.`
+        : 'Generated from the item master and the bills of materials of the Factory Item Catalog. Every value is a stored record; empty fields print as a dash.',
     footerNote: 'Generated from the Factory Item Catalog',
-    sections: plan.single ? [] : sectionPages
+    sections: plan.single ? [] : sectionPages.filter((s) => s.pages !== '—' && s.pages !== '0')
   }, ctx);
 
   // contents
@@ -385,6 +431,8 @@ async function buildAll(doc, cat, opts, ctx, tocRows, plan, measured = []) {
   }
 
   // about
+  ctx.scope = { model: plan.model, system: plan.system };
+  ctx.scopeItemIds = plan.scopeItemIds;
   if (!plan.single) S.about(doc, cat, opts, ctx);
 
   for (let i = 0; i < sections.length; i++) {
