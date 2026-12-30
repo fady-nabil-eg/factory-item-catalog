@@ -2,6 +2,7 @@ import * as DB from './db.js';
 import { t, setLang, getLang, isRTL } from './i18n.js';
 import { seedIfEmpty, seedBuses } from './seed.js';
 import * as PDFUI from './pdf/ui.js';
+import * as Photos from './photos.js';
 
 const appEl = document.getElementById('app');
 const modalRoot = document.getElementById('modal-root');
@@ -642,9 +643,15 @@ function viewSettings() {
       <div class="hint" style="margin:6px 0 10px">${esc(t('pdf.view.sub'))}</div>
       <button class="btn block" data-act="go" data-to="export">${esc(t('pdf.run'))}</button>
     </div>
+    <div class="sec-title"><span>${esc(t('set.photos'))}</span></div>
+    <div class="card pad">
+      <div class="kv"><div class="kv-k">${esc(t('set.photosCount'))}</div><div class="kv-v mono" id="photoStat">…</div></div>
+      <button class="btn block" data-act="export-photos" id="photosBtn">${esc(t('set.photosBtn'))}</button>
+      <div class="hint" style="margin:6px 0 0">${esc(t('set.photosHint'))}</div>
+    </div>
     <div class="sec-title"><span>${esc(t('set.data'))}</span></div>
     <div class="card pad">
-      <button class="btn block" data-act="export">${esc(t('set.export'))}</button>
+      <button class="btn ghost block" data-act="export">${esc(t('set.export'))}</button>
       <div class="hint" style="margin:6px 0 14px">${esc(t('set.exportHint'))}</div>
       <button class="btn ghost block" data-act="import">${esc(t('set.import'))}</button>
       <div class="hint" style="margin:6px 0 0">${esc(t('set.importHint'))}</div>
@@ -688,6 +695,40 @@ async function fillStorage() {
   } catch (e) { el.textContent = '—'; }
 }
 
+/* ---------- photos out ---------- */
+async function fillPhotoStats() {
+  const val = $('#photoStat');
+  const btn = $('#photosBtn');
+  if (!val && !btn) return;
+  try {
+    const s = await Photos.photoSummary();
+    if (val) val.textContent = s.count ? t('set.photosSize', { n: s.count, size: s.sizeText }) : t('set.photosNone');
+    if (btn) {
+      btn.disabled = !s.count;
+      btn.textContent = s.count ? t('set.photosBtnN', { n: s.count, size: s.sizeText }) : t('set.photosBtn');
+    }
+  } catch (e) {
+    if (val) val.textContent = '—';
+  }
+}
+
+async function exportPhotos() {
+  const btn = $('#photosBtn');
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = t('set.photosWorking'); }
+  try {
+    const res = await Photos.exportPhotosZip();
+    if (!res.count) { toast(t('set.photosNone')); return; }
+    Photos.downloadBlob(res.blob, res.filename);
+    toast(t('set.photosDone', { n: res.count, size: (res.blob.size / 1048576).toFixed(1) + ' MB' }));
+  } catch (e) {
+    console.error('export-photos', e);
+    toast(t('set.photosErr'));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
 /* ---------- backup ---------- */
 function blobToDataURL(blob) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
@@ -698,7 +739,7 @@ async function exportBackup() {
   const photos = [];
   for (const p of data.photos) {
     if (!p || !p.blob) continue;
-    photos.push({ id: p.id, itemId: p.itemId, kind: p.kind, mime: p.mime, createdAt: p.createdAt, data: await blobToDataURL(p.blob) });
+    photos.push({ id: p.id, itemId: p.itemId, modelId: p.modelId || null, kind: p.kind, mime: p.mime, createdAt: p.createdAt, data: await blobToDataURL(p.blob) });
   }
   const payload = {
     app: 'factory-item-catalog', format: 1, schemaVersion: DB.DB_VERSION,
@@ -731,7 +772,7 @@ async function importBackup(file) {
         const photos = [];
         for (const p of (data.photos || [])) {
           const blob = await (await fetch(p.data)).blob();
-          photos.push({ id: p.id, itemId: p.itemId, kind: p.kind || 'item', mime: p.mime || blob.type, blob, createdAt: p.createdAt || new Date().toISOString() });
+          photos.push({ id: p.id, itemId: p.itemId || null, modelId: p.modelId || null, kind: p.kind || 'item', mime: p.mime || blob.type, blob, createdAt: p.createdAt || new Date().toISOString() });
         }
         await DB.replaceAll({ items: data.items, categories: data.categories || [], photos, models: data.models || [], bom: data.bom || [], meta: [{ k: 'seeded', v: 1 }, { k: 'schemaVersion', v: DB.DB_VERSION }] });
         urlCache.clear(); BOM.clear();
@@ -840,7 +881,7 @@ async function route() {
   if (state.view === 'products') { await loadAllBom(); }
   if (state.view === 'product' && state.productId) { await loadBom(state.productId); }
   render();
-  if (state.view === 'settings') fillStorage();
+  if (state.view === 'settings') { fillStorage(); fillPhotoStats(); }
   if (state.view === 'item') fillUsedIn(state.id);
   window.scrollTo(0, 0);
 }
@@ -879,8 +920,9 @@ function nextSort(modelId, parentId) {
 
 function productRow(m) {
   const st = bomStats(m.id);
+  const own = (m.photoIds || [])[0];
   return `<div class="row" data-act="goproduct" data-id="${esc(m.id)}">
-      <div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.product}</div>
+      ${own ? `<div class="thumb" data-photo="${esc(own)}"></div>` : `<div class="thumb" style="background:#E4EBF5;color:var(--navy)">${ICONS.product}</div>`}
       <div class="row-main">
         <div class="row-t">${esc(m.name || m.code || '—')}</div>
         <div class="row-s mono">${esc(m.code || '—')} · ${esc(t('products.itemsCount', { n: st.items }))} · ${esc(t('products.linesCount', { n: st.lines }))}</div>
@@ -995,6 +1037,10 @@ function viewProduct(modelId) {
   const roots = childLines(modelId, null);
   const tree = roots.length ? roots.map((l) => bomRowHTML(modelId, l, 0)).join('')
     : `<div class="empty"><div class="big">${esc(t('bom.empty'))}</div><div class="sub">${esc(t('bom.emptySub'))}</div></div>`;
+  const mphotos = (m.photoIds || []).map((p) => `<figure><div data-photo="${esc(p)}" style="width:100%;height:100%"></div><button class="del" data-act="delmodelphoto" data-id="${esc(p)}">×</button></figure>`).join('');
+  const addModelPhoto = `<button type="button" class="add-photo" data-act="addmodelphoto">${ICONS.photo}<span>${esc(t('products.photoAdd'))}</span></button>`;
+  const attrs = m.attrs && typeof m.attrs === 'object' ? Object.entries(m.attrs) : [];
+  const attrRows = attrs.map(([k, v]) => `<div class="kv"><div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(String(v == null ? '' : v))}<button class="mini-del" data-act="delmodelattr" data-k="${esc(k)}" title="${esc(t('common.delete'))}">×</button></div></div>`).join('');
   return `
   <div class="card pad" style="margin-bottom:12px">
     ${kvE(t('products.code'), m.code)}
@@ -1005,6 +1051,19 @@ function viewProduct(modelId) {
     <div class="kv"><div class="kv-k">${esc(t('products.itemsCount', { n: st.items }))}</div><div class="kv-v mono">${esc(t('products.unique', { n: uniq }))} · ${esc(t('products.linesCount', { n: st.lines }))} · ${esc(t('products.groupsCount', { n: st.groups }))}</div></div>
     <div class="kv"><div class="kv-k">${esc(t('products.updated'))}</div><div class="kv-v">${esc(fmtDate(m.updatedAt))}</div></div>
   </div>
+  <div class="sec-title"><span>${esc(t('products.photos'))}</span></div>
+  <div class="photo-grid">${mphotos}${addModelPhoto}</div>
+  <div class="hint" style="margin:6px 0 12px">${esc(t('products.photoHint'))}</div>
+  <div class="sec-title"><span>${esc(t('products.attrs'))}</span></div>
+  <div class="card pad">
+    ${attrRows || `<div class="hint" style="margin:0 0 4px">${esc(t('products.attrsNone'))}</div>`}
+    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <input id="modelAttrName" class="chip" style="flex:1;min-width:100px;padding:10px 12px;font-size:13px" placeholder="${esc(t('products.attrName'))}" autocomplete="off">
+      <input id="modelAttrVal" class="chip" style="flex:1;min-width:100px;padding:10px 12px;font-size:13px" placeholder="${esc(t('products.attrValue'))}" autocomplete="off">
+      <button class="btn" data-act="addmodelattr">${esc(t('products.attrAdd'))}</button>
+    </div>
+  </div>
+  <input type="file" id="modelPhotoInput" accept="image/*" hidden>
   <div class="sec-title"><span>${esc(t('bom.title'))}</span></div>
   <div class="list">${tree}</div>
   <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
@@ -2765,6 +2824,35 @@ document.addEventListener('click', async (e) => {
     $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
   }
   else if (act === 'export') { await exportBackup(); }
+  else if (act === 'export-photos') { await exportPhotos(); }
+  else if (act === 'addmodelphoto') { const inp = $('#modelPhotoInput'); if (inp) inp.click(); }
+  else if (act === 'delmodelphoto') {
+    const m = MODELS.get(state.productId); if (!m) return;
+    showModal({ title: t('common.delete'), body: '', actions: [
+      { label: t('common.cancel'), cls: 'ghost' },
+      { label: t('common.delete'), cls: 'danger', onClick: async () => {
+        await DB.delRec('photos', id); urlCache.delete(id);
+        m.photoIds = (m.photoIds || []).filter((p) => p !== id);
+        m.updatedAt = new Date().toISOString();
+        await DB.putRec('models', m); await reload(); toast(t('toast.photoDeleted')); render();
+      } }
+    ] });
+  }
+  else if (act === 'addmodelattr') {
+    const m = MODELS.get(state.productId); if (!m) return;
+    const k = (($('#modelAttrName') || {}).value || '').trim();
+    const v = (($('#modelAttrVal') || {}).value || '').trim();
+    if (!k) { toast(t('attr.errName')); return; }
+    m.attrs = Object.assign({}, m.attrs || {}, { [k]: v });
+    m.updatedAt = new Date().toISOString();
+    await DB.putRec('models', m); await reload(); toast(t('form.saved')); render();
+  }
+  else if (act === 'delmodelattr') {
+    const m = MODELS.get(state.productId); if (!m) return;
+    const a = Object.assign({}, m.attrs || {}); delete a[el.getAttribute('data-k')];
+    m.attrs = a; m.updatedAt = new Date().toISOString();
+    await DB.putRec('models', m); await reload(); render();
+  }
   else if (act === 'import') { $('#importInput').click(); }
   else if (act === 'install') {
     if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; }
@@ -2871,6 +2959,32 @@ document.addEventListener('change', (e) => {
       }
       $('#view').innerHTML = viewForm(); hydratePhotos($('#view'));
       toast(t('toast.photoAdded'));
+    })();
+  }
+  if (t2.id === 'modelPhotoInput' && t2.files && t2.files.length) {
+    const files = Array.from(t2.files);
+    t2.value = '';
+    (async () => {
+      const m = MODELS.get(state.productId);
+      if (!m) return;
+      const now = new Date().toISOString();
+      let added = 0;
+      for (const f of files) {
+        try {
+          const blob = await compressImage(f);
+          const pid = uid();
+          await DB.putRec('photos', { id: pid, itemId: null, modelId: m.id, kind: 'model', mime: blob.type || 'image/jpeg', blob, createdAt: now });
+          m.photoIds = (m.photoIds || []).concat(pid);
+          added++;
+        } catch (err) { toast('image error'); }
+      }
+      if (added) {
+        m.updatedAt = now;
+        await DB.putRec('models', m);
+        await reload();
+        toast(t('toast.photoAdded'));
+        render();
+      }
     })();
   }
   if ((t2.id === 'detailPhotoItem' || t2.id === 'detailPhotoInstall') && t2.files && t2.files.length) {
