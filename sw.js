@@ -1,4 +1,4 @@
-const CACHE = 'fic-v10';
+const CACHE = 'fic-v11';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,12 @@ const ASSETS = [
   './js/db.js',
   './js/i18n.js',
   './js/seed.js',
+  './js/pdf/core.js',
+  './js/pdf/model.js',
+  './js/pdf/sections.js',
+  './js/pdf/index.js',
+  './js/pdf/browser.js',
+  './js/pdf/ui.js',
   './vendor/xlsx.full.min.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
